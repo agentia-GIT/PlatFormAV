@@ -124,23 +124,33 @@ public sealed class TimelineControl : FrameworkElement
 
     // ───────── Rendu ─────────
 
-    private static readonly Brush BgBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x15, 0x18, 0x1E)));
-    private static readonly Brush RowBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x1B, 0x20, 0x28)));
-    private static readonly Brush HeaderBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x20, 0x26, 0x30)));
-    private static readonly Brush VideoBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x2F, 0x5D, 0x9E)));
-    private static readonly Brush AudioBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x2E, 0x7D, 0x5B)));
-    private static readonly Brush TextBrush = Frozen(new SolidColorBrush(Color.FromRgb(0xE6, 0xE9, 0xEF)));
-    private static readonly Brush MutedBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x97, 0xA0, 0xAF)));
-    private static readonly Brush AccentBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x5E, 0xA0, 0xFF)));
-    private static readonly Brush PlayBrush = Frozen(new SolidColorBrush(Color.FromRgb(0xFF, 0x5A, 0x4A)));
-    private static readonly Pen GridPen = FrozenPen(Color.FromRgb(0x2C, 0x33, 0x3F), 1);
-    private static readonly Pen KeyPen = FrozenPen(Color.FromArgb(150, 255, 214, 102), 1);
-    private static readonly Pen SelPen = FrozenPen(Color.FromRgb(0x5E, 0xA0, 0xFF), 2);
-    private static readonly Pen LinkPen = new(new SolidColorBrush(Color.FromRgb(0x5E, 0xA0, 0xFF)), 1) { DashStyle = DashStyles.Dash };
-    private static readonly Pen EdgePen = FrozenPen(Color.FromArgb(120, 0, 0, 0), 1);
+    // Palette alignée sur Theme.xaml (violet #8B7BFF → turquoise #35E0C8)
+    private static readonly Brush BgBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x0D, 0x10, 0x17)));
+    private static readonly Brush RowBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x11, 0x15, 0x1E)));
+    private static readonly Brush RowAltBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x0F, 0x12, 0x1A)));
+    private static readonly Brush HeaderBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x10, 0x14, 0x1D)));
+    private static readonly Brush ChipBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x22, 0x2A, 0x3D)));
+    private static readonly Brush VideoBrush = Frozen(Grad(Color.FromRgb(0x6A, 0x58, 0xF0), Color.FromRgb(0x3B, 0x33, 0x9C)));
+    private static readonly Brush AudioBrush = Frozen(Grad(Color.FromRgb(0x2B, 0xC9, 0xB0), Color.FromRgb(0x14, 0x7A, 0x72)));
+    private static readonly Brush TextBrush = Frozen(new SolidColorBrush(Color.FromRgb(0xE7, 0xEA, 0xF3)));
+    private static readonly Brush ClipTextBrush = Frozen(new SolidColorBrush(Color.FromRgb(0xFF, 0xFF, 0xFF)));
+    private static readonly Brush ClipSubBrush = Frozen(new SolidColorBrush(Color.FromArgb(190, 255, 255, 255)));
+    private static readonly Brush MutedBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x8C, 0x94, 0xAA)));
+    private static readonly Brush AccentBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x35, 0xE0, 0xC8)));
+    private static readonly Brush PlayBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x35, 0xE0, 0xC8)));
+    private static readonly Brush PlayGlowBrush = Frozen(new SolidColorBrush(Color.FromArgb(46, 0x35, 0xE0, 0xC8)));
+    private static readonly Brush MuteOnBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x7A, 0x2C, 0x40)));
+    private static readonly Pen GridPen = FrozenPen(Color.FromRgb(0x23, 0x28, 0x37), 1);
+    private static readonly Pen KeyPen = FrozenPen(Color.FromArgb(170, 255, 214, 102), 1);
+    private static readonly Pen SelPen = FrozenPen(Color.FromRgb(0x35, 0xE0, 0xC8), 2);
+    private static readonly Pen LinkPen = new(new SolidColorBrush(Color.FromRgb(0x8B, 0x7B, 0xFF)), 1) { DashStyle = DashStyles.Dash };
+    private static readonly Pen EdgePen = FrozenPen(Color.FromArgb(90, 255, 255, 255), 1);
+
+    private static LinearGradientBrush Grad(Color top, Color bottom) =>
+        new(top, bottom, 90);
+    private static Brush Frozen(Brush b) { b.Freeze(); return b; }
     private static readonly Typeface Face = new("Segoe UI");
 
-    private static Brush Frozen(SolidColorBrush b) { b.Freeze(); return b; }
     private static Pen FrozenPen(Color c, double w) { var p = new Pen(new SolidColorBrush(c), w); p.Freeze(); return p; }
 
     private FormattedText Txt(string s, double size, Brush b, double maxW = double.PositiveInfinity)
@@ -161,14 +171,15 @@ public sealed class TimelineControl : FrameworkElement
 
         // Zone des pistes (coupée à droite des en-têtes)
         dc.PushClip(new RectangleGeometry(new Rect(HeaderW, 0, Math.Max(0, w - HeaderW), h)));
-        foreach (var r in rows) dc.DrawRectangle(RowBrush, null, new Rect(HeaderW, r.Y, w, r.H));
+        for (var i = 0; i < rows.Count; i++) dc.DrawRectangle(i % 2 == 0 ? RowBrush : RowAltBrush, null, new Rect(HeaderW, rows[i].Y, w, rows[i].H));
         DrawRulerAndGrid(dc, w, h);
         foreach (var r in rows) DrawClips(dc, r, w);
         // Tête de lecture
         var px = TimeToX(Playhead);
         if (px >= HeaderW && px <= w)
         {
-            dc.DrawLine(new Pen(PlayBrush, 1.5), new Point(px, 0), new Point(px, h));
+            dc.DrawRectangle(PlayGlowBrush, null, new Rect(px - 4, 0, 8, h));
+            dc.DrawLine(new Pen(PlayBrush, 2), new Point(px, 0), new Point(px, h));
             var tri = new StreamGeometry();
             using (var g = tri.Open())
             {
@@ -185,11 +196,11 @@ public sealed class TimelineControl : FrameworkElement
         dc.DrawLine(GridPen, new Point(HeaderW, 0), new Point(HeaderW, h));
         foreach (var r in rows)
         {
-            dc.DrawRectangle(HeaderBrush, GridPen, new Rect(2, r.Y, HeaderW - 6, r.H));
+            dc.DrawRoundedRectangle(HeaderBrush, GridPen, new Rect(4, r.Y + 1, HeaderW - 10, r.H - 2), 8, 8);
             dc.DrawText(Txt(r.Track.Name, 13, r.Track.Muted ? MutedBrush : TextBrush), new Point(10, r.Y + 6));
             dc.DrawText(Txt(r.Track.Kind == TrackKind.Video ? "Vidéo" : "Audio", 10, MutedBrush), new Point(10, r.Y + 24));
             var mute = MuteRect(r);
-            dc.DrawRoundedRectangle(r.Track.Muted ? PlayBrush : Frozen(new SolidColorBrush(Color.FromRgb(0x31, 0x38, 0x46))), null, mute, 3, 3);
+            dc.DrawRoundedRectangle(r.Track.Muted ? MuteOnBrush : ChipBrush, null, mute, 7, 7);
             dc.DrawText(Txt("M", 11, TextBrush), new Point(mute.X + 6, mute.Y + 3));
         }
         dc.DrawRectangle(HeaderBrush, null, new Rect(0, 0, HeaderW, RulerH));
@@ -236,7 +247,7 @@ public sealed class TimelineControl : FrameworkElement
             var rect = new Rect(x1, r.Y + 1, Math.Max(2, x2 - x1), r.H - 2);
             var baseBrush = r.Track.Kind == TrackKind.Video ? VideoBrush : AudioBrush;
             dc.PushOpacity(r.Track.Muted ? 0.4 : 1.0);
-            dc.DrawRoundedRectangle(baseBrush, EdgePen, rect, 3, 3);
+            dc.DrawRoundedRectangle(baseBrush, EdgePen, rect, 6, 6);
 
             if (r.Track.Kind == TrackKind.Video && Keyframes != null && rect.Width > 30)
             {
@@ -249,12 +260,12 @@ public sealed class TimelineControl : FrameworkElement
             if (rect.Width > 24)
             {
                 dc.PushClip(new RectangleGeometry(rect));
-                dc.DrawText(Txt(label, 11, TextBrush, rect.Width - 8), new Point(Math.Max(rect.X, HeaderW) + 5, rect.Y + 4));
-                dc.DrawText(Txt(Fmt.Timecode(c.Length, CurrentFps()), 10, MutedBrush, rect.Width - 8), new Point(Math.Max(rect.X, HeaderW) + 5, rect.Y + 20));
+                dc.DrawText(Txt(label, 11, ClipTextBrush, rect.Width - 8), new Point(Math.Max(rect.X, HeaderW) + 5, rect.Y + 4));
+                dc.DrawText(Txt(Fmt.Timecode(c.Length, CurrentFps()), 10, ClipSubBrush, rect.Width - 8), new Point(Math.Max(rect.X, HeaderW) + 5, rect.Y + 20));
                 dc.Pop();
             }
-            if (Selection.Contains(c.Id)) dc.DrawRoundedRectangle(null, SelPen, rect, 3, 3);
-            else if (selGroups.Contains(c.GroupId)) dc.DrawRoundedRectangle(null, LinkPen, rect, 3, 3);
+            if (Selection.Contains(c.Id)) dc.DrawRoundedRectangle(null, SelPen, rect, 6, 6);
+            else if (selGroups.Contains(c.GroupId)) dc.DrawRoundedRectangle(null, LinkPen, rect, 6, 6);
             dc.Pop();
         }
     }

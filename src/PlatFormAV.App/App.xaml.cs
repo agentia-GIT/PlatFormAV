@@ -1,4 +1,6 @@
+using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Interop;
 using PlatFormAV.Core.Update;
 
 namespace PlatFormAV.App;
@@ -17,6 +19,20 @@ public partial class App : Application
             MessageBox.Show(ex.Exception.Message, "PlatFormAV – erreur", MessageBoxButton.OK, MessageBoxImage.Error);
             ex.Handled = true;
         };
+        // Barre de titre sombre (Windows 10 2004+ / 11) pour toutes les fenêtres.
+        EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent, new RoutedEventHandler((s, _) =>
+        {
+            try
+            {
+                var hwnd = new WindowInteropHelper((Window)s).Handle;
+                var on = 1;
+                DwmSetWindowAttribute(hwnd, 20, ref on, sizeof(int));
+            }
+            catch { /* cosmétique uniquement */ }
+        }));
         base.OnStartup(e);
     }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
 }

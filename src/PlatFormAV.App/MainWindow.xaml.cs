@@ -462,7 +462,7 @@ public partial class MainWindow : Window
             if (clip == null || src == null || AppState.Tools == null || !File.Exists(src.Path))
             {
                 PreviewImage.Source = null;
-                PreviewHint.Visibility = Project.Sources.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                PreviewHint.Visibility = PreviewDrop.Visibility = Project.Sources.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 return;
             }
             var bytes = await FrameGrabber.GrabAsync(AppState.Tools, src.Path, clip.SourceIn + (t - clip.TimelineStart), ct);
@@ -474,7 +474,7 @@ public partial class MainWindow : Window
             bmp.EndInit();
             bmp.Freeze();
             PreviewImage.Source = bmp;
-            PreviewHint.Visibility = Visibility.Collapsed;
+            PreviewHint.Visibility = PreviewDrop.Visibility = Visibility.Collapsed;
         }
         catch (OperationCanceledException) { }
         catch { /* aperçu indisponible pour ce média */ }
