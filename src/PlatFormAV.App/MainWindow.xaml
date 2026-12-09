@@ -1,4 +1,4 @@
-<Window x:Class="PlatFormAV.App.MainWindow"
+<Window Background="{StaticResource Bg}" Foreground="{StaticResource Fg}" FontFamily="Segoe UI Variable Text, Segoe UI" x:Class="PlatFormAV.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:PlatFormAV.App"

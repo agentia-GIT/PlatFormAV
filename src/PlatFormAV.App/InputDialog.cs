@@ -11,6 +11,8 @@ public sealed class InputDialog : Window
     public InputDialog(string title, string prompt, string initial)
     {
         Title = title;
+        Background = (System.Windows.Media.Brush)Application.Current.FindResource("Bg");
+        Foreground = (System.Windows.Media.Brush)Application.Current.FindResource("Fg");
         Width = 420;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
