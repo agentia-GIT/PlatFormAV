@@ -6,6 +6,6 @@
     <LangVersion>latest</LangVersion>
     <Company>agentia-GIT</Company>
     <Product>PlatFormAV</Product>
-    <InvariantGlobalization>true</InvariantGlobalization>
+    <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
 </Project>
