@@ -144,7 +144,7 @@ public sealed class TimelineControl : FrameworkElement
     private static readonly Pen KeyPen = FrozenPen(Color.FromArgb(170, 255, 214, 102), 1);
     private static readonly Pen SelPen = FrozenPen(Color.FromRgb(0x35, 0xE0, 0xC8), 2);
     private static readonly Pen LinkPen = new(new SolidColorBrush(Color.FromRgb(0x8B, 0x7B, 0xFF)), 1) { DashStyle = DashStyles.Dash };
-    private static readonly Pen EdgePen = FrozenPen(Color.FromArgb(90, 255, 255, 255), 1);
+    private static readonly Pen EdgePen = FrozenPen(Color.FromRgb(0x4A, 0x52, 0x66), 1);
 
     private static LinearGradientBrush Grad(Color top, Color bottom) =>
         new(top, bottom, 90);
