@@ -1,0 +1,476 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Media;
+using PlatFormAV.Core.Editing;
+using PlatFormAV.Core.Media;
+using PlatFormAV.Core.Models;
+
+namespace PlatFormAV.App;
+
+/// <summary>Table de montage multi-pistes : règle, pistes, clips, images clés, tête de lecture.</summary>
+public sealed class TimelineControl : FrameworkElement
+{
+    public const double HeaderW = 128, RulerH = 28, VideoH = 60, AudioH = 48, RowGap = 4;
+
+    public Project Project { get; set; } = new();
+    public double Zoom { get; private set; } = 60;       // pixels par seconde
+    public double Offset { get; private set; }           // seconde affichée à gauche
+    public double Playhead { get; private set; }
+    public HashSet<string> Selection { get; } = new();
+    public bool SnapEdges { get; set; } = true;
+    public bool SnapKeyframes { get; set; } = true;
+    public Func<MediaSource, int, KeyframeIndex?>? Keyframes { get; set; }
+
+    public event Action<double>? PlayheadMoved;
+    public event Action? SelectionChanged;
+    public event Action? EditBegin;
+    public event Action? EditCommitted;
+    public event Action? ViewChanged;
+
+    private enum Drag { None, Scrub, Move, TrimStart, TrimEnd }
+    private Drag _drag;
+    private double _dragStartTime;
+    private double _applied;
+    private string? _dragClipId;
+    private bool _mutated;
+
+    public TimelineControl()
+    {
+        Focusable = true;
+        ClipToBounds = true;
+        SnapsToDevicePixels = true;
+    }
+
+    // ───────── Géométrie ─────────
+
+    private sealed record Row(Track Track, double Y, double H);
+
+    private List<Row> Rows()
+    {
+        var rows = new List<Row>();
+        double y = RulerH + RowGap;
+        foreach (var t in Project.Tracks.Where(t => t.Kind == TrackKind.Video).Reverse())
+        {
+            rows.Add(new Row(t, y, VideoH));
+            y += VideoH + RowGap;
+        }
+        foreach (var t in Project.Tracks.Where(t => t.Kind == TrackKind.Audio))
+        {
+            rows.Add(new Row(t, y, AudioH));
+            y += AudioH + RowGap;
+        }
+        return rows;
+    }
+
+    public double TimeToX(double t) => HeaderW + (t - Offset) * Zoom;
+    public double XToTime(double x) => (x - HeaderW) / Zoom + Offset;
+
+    protected override Size MeasureOverride(Size available)
+    {
+        var h = RulerH + RowGap + Rows().Sum(r => r.H + RowGap) + 24;
+        return new Size(double.IsInfinity(available.Width) ? 800 : available.Width, Math.Max(h, 160));
+    }
+
+    public void Refresh()
+    {
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    public void SetPlayhead(double t, bool raise = false)
+    {
+        Playhead = Math.Max(0, t);
+        InvalidateVisual();
+        if (raise) PlayheadMoved?.Invoke(Playhead);
+    }
+
+    public void SetView(double zoom, double offset)
+    {
+        Zoom = Math.Clamp(zoom, 1, 3000);
+        Offset = Math.Max(0, offset);
+        InvalidateVisual();
+        ViewChanged?.Invoke();
+    }
+
+    public void ZoomBy(double factor, double? anchorX = null)
+    {
+        var ax = anchorX ?? (ActualWidth + HeaderW) / 2;
+        var t = XToTime(ax);
+        var z = Math.Clamp(Zoom * factor, 1, 3000);
+        SetView(z, t - (ax - HeaderW) / z);
+    }
+
+    public void FitToProject()
+    {
+        var d = Math.Max(5, Project.Duration);
+        var z = Math.Max(1, (ActualWidth - HeaderW - 30) / d);
+        SetView(z, 0);
+    }
+
+    public void EnsurePlayheadVisible()
+    {
+        var x = TimeToX(Playhead);
+        if (x < HeaderW + 10 || x > ActualWidth - 20) SetView(Zoom, Playhead - (ActualWidth - HeaderW) * 0.25 / Zoom);
+    }
+
+    public void SelectOnly(IEnumerable<string> ids)
+    {
+        Selection.Clear();
+        foreach (var i in ids) Selection.Add(i);
+        InvalidateVisual();
+        SelectionChanged?.Invoke();
+    }
+
+    // ───────── Rendu ─────────
+
+    private static readonly Brush BgBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x15, 0x18, 0x1E)));
+    private static readonly Brush RowBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x1B, 0x20, 0x28)));
+    private static readonly Brush HeaderBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x20, 0x26, 0x30)));
+    private static readonly Brush VideoBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x2F, 0x5D, 0x9E)));
+    private static readonly Brush AudioBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x2E, 0x7D, 0x5B)));
+    private static readonly Brush TextBrush = Frozen(new SolidColorBrush(Color.FromRgb(0xE6, 0xE9, 0xEF)));
+    private static readonly Brush MutedBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x97, 0xA0, 0xAF)));
+    private static readonly Brush AccentBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x5E, 0xA0, 0xFF)));
+    private static readonly Brush PlayBrush = Frozen(new SolidColorBrush(Color.FromRgb(0xFF, 0x5A, 0x4A)));
+    private static readonly Pen GridPen = FrozenPen(Color.FromRgb(0x2C, 0x33, 0x3F), 1);
+    private static readonly Pen KeyPen = FrozenPen(Color.FromArgb(150, 255, 214, 102), 1);
+    private static readonly Pen SelPen = FrozenPen(Color.FromRgb(0x5E, 0xA0, 0xFF), 2);
+    private static readonly Pen LinkPen = new(new SolidColorBrush(Color.FromRgb(0x5E, 0xA0, 0xFF)), 1) { DashStyle = DashStyles.Dash };
+    private static readonly Pen EdgePen = FrozenPen(Color.FromArgb(120, 0, 0, 0), 1);
+    private static readonly Typeface Face = new("Segoe UI");
+
+    private static Brush Frozen(SolidColorBrush b) { b.Freeze(); return b; }
+    private static Pen FrozenPen(Color c, double w) { var p = new Pen(new SolidColorBrush(c), w); p.Freeze(); return p; }
+
+    private FormattedText Txt(string s, double size, Brush b, double maxW = double.PositiveInfinity)
+    {
+        var ft = new FormattedText(s, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, Face, size, b,
+            VisualTreeHelper.GetDpi(this).PixelsPerDip)
+        { MaxLineCount = 1, Trimming = TextTrimming.CharacterEllipsis };
+        if (!double.IsInfinity(maxW)) ft.MaxTextWidth = Math.Max(1, maxW);
+        return ft;
+    }
+
+    protected override void OnRender(DrawingContext dc)
+    {
+        var w = ActualWidth;
+        var h = ActualHeight;
+        dc.DrawRectangle(BgBrush, null, new Rect(0, 0, w, h));
+        var rows = Rows();
+
+        // Zone des pistes (coupée à droite des en-têtes)
+        dc.PushClip(new RectangleGeometry(new Rect(HeaderW, 0, Math.Max(0, w - HeaderW), h)));
+        foreach (var r in rows) dc.DrawRectangle(RowBrush, null, new Rect(HeaderW, r.Y, w, r.H));
+        DrawRulerAndGrid(dc, w, h);
+        foreach (var r in rows) DrawClips(dc, r, w);
+        // Tête de lecture
+        var px = TimeToX(Playhead);
+        if (px >= HeaderW && px <= w)
+        {
+            dc.DrawLine(new Pen(PlayBrush, 1.5), new Point(px, 0), new Point(px, h));
+            var tri = new StreamGeometry();
+            using (var g = tri.Open())
+            {
+                g.BeginFigure(new Point(px - 6, 0), true, true);
+                g.LineTo(new Point(px + 6, 0), true, false);
+                g.LineTo(new Point(px, 10), true, false);
+            }
+            dc.DrawGeometry(PlayBrush, null, tri);
+        }
+        dc.Pop();
+
+        // En-têtes de pistes
+        dc.DrawRectangle(HeaderBrush, null, new Rect(0, 0, HeaderW, h));
+        dc.DrawLine(GridPen, new Point(HeaderW, 0), new Point(HeaderW, h));
+        foreach (var r in rows)
+        {
+            dc.DrawRectangle(HeaderBrush, GridPen, new Rect(2, r.Y, HeaderW - 6, r.H));
+            dc.DrawText(Txt(r.Track.Name, 13, r.Track.Muted ? MutedBrush : TextBrush), new Point(10, r.Y + 6));
+            dc.DrawText(Txt(r.Track.Kind == TrackKind.Video ? "Vidéo" : "Audio", 10, MutedBrush), new Point(10, r.Y + 24));
+            var mute = MuteRect(r);
+            dc.DrawRoundedRectangle(r.Track.Muted ? PlayBrush : Frozen(new SolidColorBrush(Color.FromRgb(0x31, 0x38, 0x46))), null, mute, 3, 3);
+            dc.DrawText(Txt("M", 11, TextBrush), new Point(mute.X + 6, mute.Y + 3));
+        }
+        dc.DrawRectangle(HeaderBrush, null, new Rect(0, 0, HeaderW, RulerH));
+        dc.DrawText(Txt(Fmt.Timecode(Playhead, CurrentFps()), 12, AccentBrush), new Point(10, 6));
+    }
+
+    private double CurrentFps() =>
+        Project.Sources.SelectMany(s => s.Streams).Where(s => s.Kind == TrackKind.Video).Select(s => s.Fps).FirstOrDefault(f => f > 0) is { } f and > 0 ? f : 25;
+
+    private static Rect MuteRect(Row r) => new(HeaderW - 34, r.Y + 6, 22, 20);
+
+    private void DrawRulerAndGrid(DrawingContext dc, double w, double h)
+    {
+        dc.DrawRectangle(HeaderBrush, null, new Rect(HeaderW, 0, w, RulerH));
+        double[] steps = { 0.04, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600 };
+        var step = steps.FirstOrDefault(s => s * Zoom >= 80);
+        if (step == 0) step = 3600;
+        var t0 = Math.Floor(Offset / step) * step;
+        var fps = CurrentFps();
+        for (var t = t0; TimeToX(t) <= w; t += step)
+        {
+            var x = TimeToX(t);
+            if (x < HeaderW) continue;
+            dc.DrawLine(GridPen, new Point(x, RulerH - 8), new Point(x, h));
+            dc.DrawText(Txt(Fmt.Timecode(t, fps), 10, MutedBrush), new Point(x + 3, 6));
+            var sub = step / 5;
+            for (int i = 1; i < 5; i++)
+            {
+                var sx = TimeToX(t + sub * i);
+                if (sx >= HeaderW) dc.DrawLine(GridPen, new Point(sx, RulerH - 4), new Point(sx, RulerH));
+            }
+        }
+        dc.DrawLine(GridPen, new Point(HeaderW, RulerH), new Point(w, RulerH));
+    }
+
+    private void DrawClips(DrawingContext dc, Row r, double w)
+    {
+        var selGroups = Project.AllClips.Where(c => Selection.Contains(c.Id)).Select(c => c.GroupId).ToHashSet();
+        foreach (var c in r.Track.Clips)
+        {
+            var x1 = TimeToX(c.TimelineStart);
+            var x2 = TimeToX(c.End);
+            if (x2 < HeaderW || x1 > w) continue;
+            var rect = new Rect(x1, r.Y + 1, Math.Max(2, x2 - x1), r.H - 2);
+            var baseBrush = r.Track.Kind == TrackKind.Video ? VideoBrush : AudioBrush;
+            dc.PushOpacity(r.Track.Muted ? 0.4 : 1.0);
+            dc.DrawRoundedRectangle(baseBrush, EdgePen, rect, 3, 3);
+
+            if (r.Track.Kind == TrackKind.Video && Keyframes != null && rect.Width > 30)
+            {
+                var src = Project.Source(c.SourceId);
+                var ki = src == null ? null : Keyframes(src, c.StreamIndex);
+                if (ki != null) DrawKeyframes(dc, ki, c, rect, w);
+            }
+
+            var label = c.Name + (Math.Abs(c.GainDb) > 0.001 ? $"  ({c.GainDb:+0.#;-0.#} dB)" : "");
+            if (rect.Width > 24)
+            {
+                dc.PushClip(new RectangleGeometry(rect));
+                dc.DrawText(Txt(label, 11, TextBrush, rect.Width - 8), new Point(Math.Max(rect.X, HeaderW) + 5, rect.Y + 4));
+                dc.DrawText(Txt(Fmt.Timecode(c.Length, CurrentFps()), 10, MutedBrush, rect.Width - 8), new Point(Math.Max(rect.X, HeaderW) + 5, rect.Y + 20));
+                dc.Pop();
+            }
+            if (Selection.Contains(c.Id)) dc.DrawRoundedRectangle(null, SelPen, rect, 3, 3);
+            else if (selGroups.Contains(c.GroupId)) dc.DrawRoundedRectangle(null, LinkPen, rect, 3, 3);
+            dc.Pop();
+        }
+    }
+
+    private void DrawKeyframes(DrawingContext dc, KeyframeIndex ki, Clip c, Rect rect, double w)
+    {
+        var times = ki.Times;
+        var lo = Array.BinarySearch(times, c.SourceIn);
+        if (lo < 0) lo = ~lo;
+        double lastX = double.NegativeInfinity;
+        for (int i = lo; i < times.Length && times[i] < c.SourceOut; i++)
+        {
+            var x = TimeToX(c.TimelineStart + (times[i] - c.SourceIn));
+            if (x > w) break;
+            if (x < HeaderW || x - lastX < 4) continue;
+            dc.DrawLine(KeyPen, new Point(x, rect.Bottom - 9), new Point(x, rect.Bottom - 1));
+            lastX = x;
+        }
+    }
+
+    // ───────── Souris ─────────
+
+    private enum Part { Body, Start, End }
+
+    private (Clip? Clip, Row? Row, Part Part) HitClip(Point p)
+    {
+        foreach (var r in Rows())
+        {
+            if (p.Y < r.Y || p.Y > r.Y + r.H) continue;
+            foreach (var c in r.Track.Clips)
+            {
+                var x1 = TimeToX(c.TimelineStart);
+                var x2 = TimeToX(c.End);
+                if (p.X < x1 - 2 || p.X > x2 + 2) continue;
+                var edge = Math.Min(7, (x2 - x1) / 3);
+                var part = p.X <= x1 + edge ? Part.Start : p.X >= x2 - edge ? Part.End : Part.Body;
+                return (c, r, part);
+            }
+            return (null, r, Part.Body);
+        }
+        return (null, null, Part.Body);
+    }
+
+    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonDown(e);
+        Focus();
+        var p = e.GetPosition(this);
+
+        if (p.X >= HeaderW && p.Y < RulerH)
+        {
+            _drag = Drag.Scrub;
+            CaptureMouse();
+            SetPlayhead(Math.Max(0, XToTime(p.X)), true);
+            return;
+        }
+
+        if (p.X < HeaderW)
+        {
+            foreach (var r in Rows())
+                if (MuteRect(r).Contains(p))
+                {
+                    EditBegin?.Invoke();
+                    r.Track.Muted = !r.Track.Muted;
+                    EditCommitted?.Invoke();
+                    InvalidateVisual();
+                    return;
+                }
+            return;
+        }
+
+        var (clip, _, part) = HitClip(p);
+        if (clip == null)
+        {
+            if (Keyboard.Modifiers != ModifierKeys.Control && Selection.Count > 0) SelectOnly(Array.Empty<string>());
+            SetPlayhead(Math.Max(0, XToTime(p.X)), true);
+            return;
+        }
+
+        if (Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            if (!Selection.Remove(clip.Id)) Selection.Add(clip.Id);
+            SelectionChanged?.Invoke();
+            InvalidateVisual();
+        }
+        else if (!Selection.Contains(clip.Id)) SelectOnly(new[] { clip.Id });
+
+        _dragClipId = clip.Id;
+        _dragStartTime = XToTime(p.X);
+        _applied = 0;
+        _mutated = false;
+        _drag = part == Part.Start ? Drag.TrimStart : part == Part.End ? Drag.TrimEnd : Drag.Move;
+        CaptureMouse();
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        var p = e.GetPosition(this);
+
+        if (_drag == Drag.None)
+        {
+            var (c, _, part) = HitClip(p);
+            Cursor = c != null && part != Part.Body ? Cursors.SizeWE : Cursors.Arrow;
+            return;
+        }
+
+        var thr = 8 / Zoom;
+        switch (_drag)
+        {
+            case Drag.Scrub:
+                SetPlayhead(Math.Max(0, XToTime(p.X)), true);
+                break;
+
+            case Drag.Move:
+            {
+                var primary = Project.FindClip(_dragClipId ?? "");
+                if (primary == null) return;
+                var ids = Selection.ToList();
+                var desired = XToTime(p.X) - _dragStartTime;
+                if (SnapEdges)
+                {
+                    var pts = TimelineEditor.SnapPoints(Project, ids, Playhead);
+                    var s0 = primary.TimelineStart - _applied + desired;
+                    var cand1 = TimelineEditor.Snap(s0, pts, thr);
+                    var cand2 = TimelineEditor.Snap(s0 + primary.Length, pts, thr) - primary.Length;
+                    var best = Math.Abs(cand1 - s0) <= Math.Abs(cand2 - s0) ? cand1 : cand2;
+                    if (Math.Abs(best - s0) <= thr) desired += best - s0;
+                }
+                Track? target = null;
+                if (ids.Count == 1)
+                {
+                    var linked = Project.AllClips.Count(x => x.GroupId == primary.GroupId);
+                    if (linked == 1)
+                    {
+                        var row = Rows().FirstOrDefault(r => p.Y >= r.Y && p.Y <= r.Y + r.H);
+                        if (row != null && row.Track != Project.TrackOf(primary) && row.Track.Kind == Project.TrackOf(primary)!.Kind)
+                            target = row.Track;
+                    }
+                }
+                var step = desired - _applied;
+                if (Math.Abs(step) < 1e-9 && target == null) return;
+                BeginMutation();
+                if (TimelineEditor.Move(Project, ids, step, target))
+                {
+                    _applied = desired;
+                    InvalidateVisual();
+                    InvalidateMeasure();
+                }
+                break;
+            }
+
+            case Drag.TrimStart:
+            case Drag.TrimEnd:
+            {
+                var clip = Project.FindClip(_dragClipId ?? "");
+                if (clip == null) return;
+                var t = Math.Max(0, XToTime(p.X));
+                if (SnapEdges)
+                {
+                    var pts = TimelineEditor.SnapPoints(Project, new[] { clip.Id }, Playhead);
+                    t = TimelineEditor.Snap(t, pts, thr);
+                }
+                if (SnapKeyframes && Project.TrackOf(clip)?.Kind == TrackKind.Video && Keyframes != null)
+                {
+                    var src = Project.Source(clip.SourceId);
+                    var ki = src == null ? null : Keyframes(src, clip.StreamIndex);
+                    if (ki != null && ki.Times.Length > 0)
+                    {
+                        var srcT = clip.SourceIn + (t - clip.TimelineStart);
+                        var k = ki.Nearest(srcT);
+                        if (Math.Abs(k - srcT) <= 12 / Zoom) t = clip.TimelineStart + (k - clip.SourceIn);
+                    }
+                }
+                BeginMutation();
+                if (TimelineEditor.Trim(Project, clip.Id, _drag == Drag.TrimStart ? TrimEdge.Start : TrimEdge.End, t))
+                {
+                    InvalidateVisual();
+                    InvalidateMeasure();
+                }
+                break;
+            }
+        }
+    }
+
+    private void BeginMutation()
+    {
+        if (_mutated) return;
+        _mutated = true;
+        EditBegin?.Invoke();
+    }
+
+    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonUp(e);
+        if (_drag != Drag.None)
+        {
+            var mutated = _mutated;
+            _drag = Drag.None;
+            _mutated = false;
+            ReleaseMouseCapture();
+            if (mutated) EditCommitted?.Invoke();
+        }
+    }
+
+    protected override void OnMouseWheel(MouseWheelEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        if (Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            ZoomBy(Math.Pow(1.2, e.Delta / 120.0), e.GetPosition(this).X);
+        }
+        else
+        {
+            SetView(Zoom, Offset - e.Delta / 120.0 * 120 / Zoom);
+        }
+        e.Handled = true;
+    }
+}

@@ -1,0 +1,111 @@
+<Window x:Class="PlatFormAV.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:PlatFormAV.App"
+        Title="PlatFormAV" Width="1400" Height="880" MinWidth="960" MinHeight="620"
+        AllowDrop="True" Drop="OnDrop" PreviewKeyDown="OnKeyDown" Loaded="OnLoaded" Closing="OnClosing">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*" MinHeight="160"/>
+            <RowDefinition Height="6"/>
+            <RowDefinition Height="310" MinHeight="160"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Barre d'outils -->
+        <Border Grid.Row="0" Background="{StaticResource Panel}" BorderBrush="{StaticResource Border}" BorderThickness="0,0,0,1" Padding="6,4">
+            <DockPanel LastChildFill="True">
+                <Button DockPanel.Dock="Right" x:Name="SettingsBtn" Content="⚙" FontSize="18" Padding="9,0" ToolTip="Paramètres (matériel, export, mises à jour)" Click="OnSettings"/>
+                <Button DockPanel.Dock="Right" x:Name="ExportBtn" Content="Exporter…" FontWeight="SemiBold" Background="#27456E" BorderBrush="{StaticResource Accent}" ToolTip="Exporter (Ctrl+E)" Click="OnExport"/>
+                <WrapPanel VerticalAlignment="Center">
+                    <Button Content="Importer…" ToolTip="Importer des médias (Ctrl+I) — vous pouvez aussi glisser-déposer des fichiers" Click="OnImport"/>
+                    <Button Content="Ouvrir" ToolTip="Ouvrir un projet (Ctrl+O)" Click="OnOpenProject"/>
+                    <Button Content="Enregistrer" ToolTip="Enregistrer le projet (Ctrl+S)" Click="OnSaveProject"/>
+                    <Border Width="1" Background="{StaticResource Border}" Margin="6,2"/>
+                    <Button x:Name="UndoBtn" Content="↶ Annuler" ToolTip="Ctrl+Z" Click="OnUndo"/>
+                    <Button x:Name="RedoBtn" Content="↷ Rétablir" ToolTip="Ctrl+Y" Click="OnRedo"/>
+                    <Border Width="1" Background="{StaticResource Border}" Margin="6,2"/>
+                    <Button Content="✂ Couper" ToolTip="Couper à la tête de lecture (S). Sans sélection : toutes les pistes." Click="OnSplit"/>
+                    <Button Content="Supprimer" ToolTip="Supprimer la sélection (Suppr)" Click="OnDelete"/>
+                    <Button Content="Supprimer + combler" ToolTip="Supprimer et refermer le vide (Maj+Suppr)" Click="OnRippleDelete"/>
+                    <Button Content="Lier / délier" ToolTip="Lier ou délier les clips sélectionnés (vidéo + audio d'une même source)" Click="OnToggleLink"/>
+                    <Border Width="1" Background="{StaticResource Border}" Margin="6,2"/>
+                    <Button Content="+ Vidéo" ToolTip="Ajouter une piste vidéo" Click="OnAddVideoTrack"/>
+                    <Button Content="+ Audio" ToolTip="Ajouter une piste audio" Click="OnAddAudioTrack"/>
+                    <Button Content="Gain…" ToolTip="Gain (dB) du clip audio sélectionné (nécessite un export x265)" Click="OnGain"/>
+                    <Border Width="1" Background="{StaticResource Border}" Margin="6,2"/>
+                    <ToggleButton x:Name="SnapEdgesBtn" Style="{StaticResource ToggleBtn}" Content="Aimant" IsChecked="True" ToolTip="Aimanter aux bords des clips et à la tête de lecture" Click="OnSnapToggle"/>
+                    <ToggleButton x:Name="SnapKeyBtn" Style="{StaticResource ToggleBtn}" Content="Images clés" IsChecked="True" ToolTip="Aimanter les coupes vidéo aux images clés (indispensable pour couper sans recompression)" Click="OnSnapToggle"/>
+                    <Button Content="–" Width="30" ToolTip="Zoom arrière (-)" Click="OnZoomOut"/>
+                    <Button Content="+" Width="30" ToolTip="Zoom avant (+)" Click="OnZoomIn"/>
+                    <Button Content="Ajuster" ToolTip="Afficher tout le projet" Click="OnFit"/>
+                </WrapPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- Médias + aperçu -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="300"/>
+                <ColumnDefinition Width="6"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <DockPanel Grid.Column="0" Margin="6">
+                <TextBlock DockPanel.Dock="Top" Text="MÉDIAS" Foreground="{StaticResource Muted}" FontSize="11" Margin="4,2,0,6"/>
+                <ListBox x:Name="BinList" MouseDoubleClick="OnBinDoubleClick" HorizontalContentAlignment="Stretch">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel>
+                                <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding Path}" Foreground="{StaticResource Muted}" FontSize="10" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </DockPanel>
+            <GridSplitter Grid.Column="1" Width="6" HorizontalAlignment="Stretch" Background="{StaticResource Bg}"/>
+
+            <Grid Grid.Column="2" Margin="6">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Border Background="Black" BorderBrush="{StaticResource Border}" BorderThickness="1">
+                    <Grid>
+                        <Image x:Name="PreviewImage" Stretch="Uniform"/>
+                        <TextBlock x:Name="PreviewHint" Text="Glissez des fichiers ici ou cliquez sur « Importer… »" Foreground="{StaticResource Muted}"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Grid>
+                </Border>
+                <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,6,0,0">
+                    <Button Content="⏮ Image clé" ToolTip="Image clé précédente (Ctrl+←)" Click="OnPrevKey"/>
+                    <Button Content="◀ Image" ToolTip="Image précédente (←)" Click="OnPrevFrame"/>
+                    <Button Content="▶ Lire (ffplay)" ToolTip="Lire le clip sous la tête de lecture dans ffplay (Espace)" Click="OnPlay"/>
+                    <Button Content="Image ▶" ToolTip="Image suivante (→)" Click="OnNextFrame"/>
+                    <Button Content="Image clé ⏭" ToolTip="Image clé suivante (Ctrl+→)" Click="OnNextKey"/>
+                    <TextBlock x:Name="TimeText" Margin="16,0,0,0" VerticalAlignment="Center" FontFamily="Consolas" FontSize="15" Foreground="{StaticResource Accent}"/>
+                </StackPanel>
+            </Grid>
+        </Grid>
+
+        <GridSplitter Grid.Row="2" Height="6" HorizontalAlignment="Stretch" Background="{StaticResource Bg}"/>
+
+        <!-- Timeline -->
+        <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="{StaticResource Bg}">
+            <local:TimelineControl x:Name="Timeline"/>
+        </ScrollViewer>
+        <ScrollBar Grid.Row="4" x:Name="HScroll" Orientation="Horizontal" Margin="128,0,0,0" Minimum="0" Maximum="100" SmallChange="1" LargeChange="10" ValueChanged="OnHScroll"/>
+
+        <!-- Barre d'état -->
+        <Border Grid.Row="5" Background="{StaticResource Panel}" BorderBrush="{StaticResource Border}" BorderThickness="0,1,0,0" Padding="8,4">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Right" x:Name="VersionText" Foreground="{StaticResource Muted}"/>
+                <ProgressBar DockPanel.Dock="Right" x:Name="StatusProgress" Width="160" Margin="8,0" Visibility="Collapsed" Minimum="0" Maximum="1"/>
+                <TextBlock x:Name="StatusText" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>

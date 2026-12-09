@@ -1,0 +1,550 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media.Imaging;
+using Microsoft.Win32;
+using PlatFormAV.Core.Editing;
+using PlatFormAV.Core.Hardware;
+using PlatFormAV.Core.Media;
+using PlatFormAV.Core.Models;
+using PlatFormAV.Core.Settings;
+using PlatFormAV.Core.Update;
+
+namespace PlatFormAV.App;
+
+public partial class MainWindow : Window
+{
+    private string? _projectPath;
+    private bool _dirty;
+    private CancellationTokenSource? _previewCts;
+    private bool _syncingScroll;
+
+    private Project Project => AppState.Project;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        Timeline.Project = Project;
+        Timeline.Keyframes = (s, i) => AppState.TryKeyframes(s, i);
+        Timeline.EditBegin += () => AppState.Undo.Capture(Project);
+        Timeline.EditCommitted += () => { MarkDirty(); AfterEdit(); };
+        Timeline.PlayheadMoved += _ => { UpdateTime(); SchedulePreview(); };
+        Timeline.SelectionChanged += UpdateStatus;
+        Timeline.ViewChanged += SyncScrollBar;
+        Timeline.SizeChanged += (_, _) => SyncScrollBar();
+        AppState.KeyframesChanged += () => Timeline.Refresh();
+        VersionText.Text = "v" + AppUpdater.CurrentVersion();
+        UpdateTitle();
+        UpdateTime();
+    }
+
+    // ───────────────────────── Démarrage ─────────────────────────
+
+    private async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        AppState.ReloadTools();
+        if (AppState.Tools == null)
+        {
+            var r = MessageBox.Show(this,
+                "FFmpeg est introuvable (dossier « codec » à côté de l'application).\n\n" +
+                "Le télécharger maintenant depuis GitHub (BtbN/FFmpeg-Builds, ≈ 150 Mo, somme SHA-256 vérifiée) ?",
+                "PlatFormAV", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (r == MessageBoxResult.Yes) await InstallFfmpegAsync();
+        }
+
+        if (AppState.Tools != null)
+        {
+            SetStatus("Détection du matériel…");
+            try
+            {
+                AppState.Hardware = await HardwareProbe.DetectAsync(AppState.Tools);
+                if (AppState.FirstRun)
+                {
+                    SettingsOptimizer.Apply(AppState.Settings, AppState.Hardware, OptimizationProfile.Balanced);
+                    AppState.Save();
+                }
+                var hw = AppState.Hardware;
+                SetStatus($"Prêt · FFmpeg {AppState.Tools.Version} · {hw.LogicalCores} threads · {hw.TotalRamMb / 1024.0:0.#} Go RAM"
+                          + (hw.PrimaryGpu != null ? $" · {hw.PrimaryGpu.Name}" : ""));
+            }
+            catch (Exception ex) { SetStatus("Détection du matériel impossible : " + ex.Message); }
+        }
+        else SetStatus("FFmpeg absent : ouvrez ⚙ > Mises à jour pour l'installer.");
+
+        if (AppState.Settings.AutoCheckUpdates) _ = CheckAppUpdateAsync();
+    }
+
+    private async Task CheckAppUpdateAsync()
+    {
+        try
+        {
+            var info = await AppUpdater.CheckAsync(AppState.Settings.Repo);
+            if (info == null) return;
+            var r = MessageBox.Show(this,
+                $"La version {info.Version} de PlatFormAV est disponible (vous avez {AppUpdater.CurrentVersion()}).\n\nL'installer maintenant ? L'application redémarrera.",
+                "Mise à jour", MessageBoxButton.YesNo, MessageBoxImage.Information);
+            if (r != MessageBoxResult.Yes) return;
+            if (_dirty && !ConfirmDiscard()) return;
+            await SettingsWindow.InstallAppUpdateAsync(info, p => ShowProgress(p, "Téléchargement de la mise à jour…"));
+        }
+        catch { /* pas de réseau ou aucune release : on ignore en silence au démarrage */ }
+        finally { ShowProgress(null, ""); }
+    }
+
+    private async Task InstallFfmpegAsync()
+    {
+        try
+        {
+            SetStatus("Recherche de FFmpeg…");
+            var info = await FfmpegUpdater.CheckAsync(AppState.CodecDir, force: true);
+            if (info == null) { SetStatus("Aucune release FFmpeg trouvée."); return; }
+            await FfmpegUpdater.InstallAsync(info, AppState.CodecDir, new Progress<double>(p => ShowProgress(p, "Téléchargement de FFmpeg…")));
+            AppState.ReloadTools();
+            SetStatus(AppState.Tools != null ? "FFmpeg installé." : "FFmpeg installé mais introuvable.");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Installation de FFmpeg impossible :\n" + ex.Message, "PlatFormAV", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally { ShowProgress(null, ""); }
+    }
+
+    // ───────────────────────── Projet ─────────────────────────
+
+    private void MarkDirty() { _dirty = true; UpdateTitle(); }
+
+    private void UpdateTitle() =>
+        Title = $"PlatFormAV — {(string.IsNullOrEmpty(_projectPath) ? Project.Name : Path.GetFileNameWithoutExtension(_projectPath))}{(_dirty ? " *" : "")}";
+
+    private bool ConfirmDiscard() =>
+        MessageBox.Show(this, "Le projet a des modifications non enregistrées. Continuer sans enregistrer ?", "PlatFormAV",
+            MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+
+    private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (_dirty && !ConfirmDiscard()) e.Cancel = true;
+    }
+
+    private void OnOpenProject(object sender, RoutedEventArgs e)
+    {
+        if (_dirty && !ConfirmDiscard()) return;
+        var dlg = new OpenFileDialog { Filter = "Projet PlatFormAV (*.pfav)|*.pfav", InitialDirectory = AppState.Settings.LastProjectDir };
+        if (dlg.ShowDialog(this) != true) return;
+        try
+        {
+            var p = Project.FromJson(File.ReadAllText(dlg.FileName));
+            var missing = p.Sources.Where(s => !File.Exists(s.Path)).Select(s => s.FileName).ToList();
+            AppState.Project = p;
+            AppState.Undo.Clear();
+            Timeline.Project = p;
+            _projectPath = dlg.FileName;
+            _dirty = false;
+            AppState.Settings.LastProjectDir = Path.GetDirectoryName(dlg.FileName) ?? "";
+            AppState.Save();
+            Timeline.SelectOnly(Array.Empty<string>());
+            AfterEdit();
+            Timeline.FitToProject();
+            if (missing.Count > 0)
+                MessageBox.Show(this, "Sources introuvables :\n" + string.Join("\n", missing), "PlatFormAV", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        catch (Exception ex) { MessageBox.Show(this, "Projet illisible : " + ex.Message, "PlatFormAV", MessageBoxButton.OK, MessageBoxImage.Error); }
+    }
+
+    private void OnSaveProject(object sender, RoutedEventArgs e) => SaveProject(false);
+
+    private bool SaveProject(bool saveAs)
+    {
+        var path = _projectPath;
+        if (saveAs || string.IsNullOrEmpty(path))
+        {
+            var dlg = new SaveFileDialog { Filter = "Projet PlatFormAV (*.pfav)|*.pfav", FileName = Project.Name, InitialDirectory = AppState.Settings.LastProjectDir };
+            if (dlg.ShowDialog(this) != true) return false;
+            path = dlg.FileName;
+        }
+        try
+        {
+            Project.Name = Path.GetFileNameWithoutExtension(path);
+            File.WriteAllText(path, Project.ToJson());
+            _projectPath = path;
+            _dirty = false;
+            AppState.Settings.LastProjectDir = Path.GetDirectoryName(path) ?? "";
+            AppState.Save();
+            UpdateTitle();
+            SetStatus("Projet enregistré : " + path);
+            return true;
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "Enregistrement impossible", MessageBoxButton.OK, MessageBoxImage.Error); return false; }
+    }
+
+    // ───────────────────────── Import ─────────────────────────
+
+    private async void OnImport(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog { Multiselect = true, Title = "Importer des médias", Filter = "Tous les fichiers (*.*)|*.*" };
+        if (dlg.ShowDialog(this) == true) await ImportAsync(dlg.FileNames);
+    }
+
+    private async void OnDrop(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetData(DataFormats.FileDrop) is string[] files) await ImportAsync(files);
+    }
+
+    private async Task ImportAsync(IEnumerable<string> files)
+    {
+        if (AppState.Tools == null)
+        {
+            MessageBox.Show(this, "FFmpeg est requis. Ouvrez ⚙ > Mises à jour pour l'installer.", "PlatFormAV", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var wasEmpty = Project.Duration <= 0;
+        foreach (var f in files)
+        {
+            try
+            {
+                SetStatus("Analyse de " + Path.GetFileName(f) + "…");
+                var src = await MediaProbe.ProbeAsync(AppState.Tools, f);
+                if (src.Streams.Count == 0) { SetStatus("Aucun flux audio/vidéo dans " + Path.GetFileName(f)); continue; }
+                var existing = Project.Sources.FirstOrDefault(s => string.Equals(s.Path, f, StringComparison.OrdinalIgnoreCase));
+                if (existing != null) src = existing;
+                AppState.Undo.Capture(Project);
+                TimelineEditor.AddSource(Project, src, Project.Duration);
+                MarkDirty();
+                foreach (var v in src.Streams.Where(s => s.Kind == TrackKind.Video)) _ = AppState.TryKeyframes(src, v.Index);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, $"Import de « {Path.GetFileName(f)} » impossible :\n{ex.Message}", "PlatFormAV", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+        AfterEdit();
+        if (wasEmpty) Timeline.FitToProject();
+        SetStatus($"{Project.Sources.Count} média(s) · durée {Fmt.Timecode(Project.Duration)}");
+    }
+
+    private void OnBinDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (BinList.SelectedItem is not MediaSource src) return;
+        AppState.Undo.Capture(Project);
+        TimelineEditor.AddSource(Project, src, Timeline.Playhead);
+        MarkDirty();
+        AfterEdit();
+    }
+
+    // ───────────────────────── Édition ─────────────────────────
+
+    private void AfterEdit()
+    {
+        BinList.ItemsSource = null;
+        BinList.ItemsSource = Project.Sources;
+        Timeline.Refresh();
+        SyncScrollBar();
+        UpdateStatus();
+        UpdateTime();
+        SchedulePreview();
+        UndoBtn.IsEnabled = AppState.Undo.CanUndo;
+        RedoBtn.IsEnabled = AppState.Undo.CanRedo;
+    }
+
+    private void OnUndo(object sender, RoutedEventArgs e)
+    {
+        if (!AppState.Undo.Undo(Project)) return;
+        Timeline.SelectOnly(Array.Empty<string>());
+        MarkDirty();
+        AfterEdit();
+    }
+
+    private void OnRedo(object sender, RoutedEventArgs e)
+    {
+        if (!AppState.Undo.Redo(Project)) return;
+        Timeline.SelectOnly(Array.Empty<string>());
+        MarkDirty();
+        AfterEdit();
+    }
+
+    private void OnSplit(object sender, RoutedEventArgs e)
+    {
+        var t = Timeline.Playhead;
+        if (Timeline.SnapKeyframes)
+        {
+            // Aimante la coupe sur l'image clé la plus proche de la vidéo visible.
+            var (clip, src) = TopVideoAt(t);
+            if (clip != null && src != null && AppState.TryKeyframes(src, clip.StreamIndex) is { } ki && ki.Times.Length > 0)
+            {
+                var k = ki.Nearest(clip.SourceIn + (t - clip.TimelineStart));
+                var nt = clip.TimelineStart + (k - clip.SourceIn);
+                if (nt > clip.TimelineStart + TimelineEditor.MinClipLength && nt < clip.End - TimelineEditor.MinClipLength) t = nt;
+            }
+        }
+        AppState.Undo.Capture(Project);
+        var rights = TimelineEditor.Split(Project, t, Timeline.Selection.ToList());
+        if (rights.Count == 0)
+        {
+            AppState.Undo.DropLast();
+            SetStatus("Rien à couper à cet endroit (placez la tête de lecture à l'intérieur d'un clip).");
+            return;
+        }
+        Timeline.SetPlayhead(t);
+        MarkDirty();
+        AfterEdit();
+    }
+
+    private void OnDelete(object sender, RoutedEventArgs e) => DeleteSelection(false);
+    private void OnRippleDelete(object sender, RoutedEventArgs e) => DeleteSelection(true);
+
+    private void DeleteSelection(bool ripple)
+    {
+        if (Timeline.Selection.Count == 0) { SetStatus("Sélectionnez d'abord un clip."); return; }
+        AppState.Undo.Capture(Project);
+        TimelineEditor.Delete(Project, Timeline.Selection.ToList(), ripple);
+        Timeline.SelectOnly(Array.Empty<string>());
+        MarkDirty();
+        AfterEdit();
+    }
+
+    private void OnToggleLink(object sender, RoutedEventArgs e)
+    {
+        var sel = Timeline.Selection.ToList();
+        if (sel.Count == 0) return;
+        AppState.Undo.Capture(Project);
+        var groups = Project.AllClips.Where(c => sel.Contains(c.Id)).Select(c => c.GroupId).Distinct().Count();
+        if (sel.Count > 1 && groups > 1) { TimelineEditor.Link(Project, sel); SetStatus("Clips liés."); }
+        else
+        {
+            var all = TimelineEditor.WithLinked(Project, sel).ToList();
+            TimelineEditor.Unlink(Project, all);
+            SetStatus("Clips déliés : chaque clip se déplace et se coupe séparément.");
+        }
+        MarkDirty();
+        AfterEdit();
+    }
+
+    private void OnAddVideoTrack(object sender, RoutedEventArgs e) { AppState.Undo.Capture(Project); TimelineEditor.AddTrack(Project, TrackKind.Video); MarkDirty(); AfterEdit(); }
+    private void OnAddAudioTrack(object sender, RoutedEventArgs e) { AppState.Undo.Capture(Project); TimelineEditor.AddTrack(Project, TrackKind.Audio); MarkDirty(); AfterEdit(); }
+
+    private void OnGain(object sender, RoutedEventArgs e)
+    {
+        var clips = Project.AllClips.Where(c => Timeline.Selection.Contains(c.Id) && Project.TrackOf(c)?.Kind == TrackKind.Audio).ToList();
+        if (clips.Count == 0) { SetStatus("Sélectionnez un clip audio."); return; }
+        var dlg = new InputDialog("Gain audio", "Gain en dB (ex. 3 ou -6). Un gain non nul impose un ré-encodage audio à l'export x265.",
+            clips[0].GainDb.ToString("0.##", CultureInfo.InvariantCulture)) { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+        if (!double.TryParse(dlg.Value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var db) || Math.Abs(db) > 40)
+        { MessageBox.Show(this, "Valeur invalide (−40 à +40 dB).", "Gain", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
+        AppState.Undo.Capture(Project);
+        foreach (var c in clips) c.GainDb = db;
+        MarkDirty();
+        AfterEdit();
+    }
+
+    private void OnSnapToggle(object sender, RoutedEventArgs e)
+    {
+        Timeline.SnapEdges = SnapEdgesBtn.IsChecked == true;
+        Timeline.SnapKeyframes = SnapKeyBtn.IsChecked == true;
+    }
+
+    // ───────────────────────── Navigation / zoom ─────────────────────────
+
+    private void OnZoomIn(object sender, RoutedEventArgs e) => Timeline.ZoomBy(1.4);
+    private void OnZoomOut(object sender, RoutedEventArgs e) => Timeline.ZoomBy(1 / 1.4);
+    private void OnFit(object sender, RoutedEventArgs e) => Timeline.FitToProject();
+
+    private void SyncScrollBar()
+    {
+        if (_syncingScroll) return;
+        _syncingScroll = true;
+        var visible = Math.Max(1, (Timeline.ActualWidth - TimelineControl.HeaderW) / Timeline.Zoom);
+        var total = Math.Max(Project.Duration + visible * 0.5, visible);
+        HScroll.Maximum = Math.Max(0, total - visible);
+        HScroll.ViewportSize = visible;
+        HScroll.LargeChange = visible * 0.9;
+        HScroll.SmallChange = visible * 0.1;
+        HScroll.Value = Math.Min(Timeline.Offset, HScroll.Maximum);
+        _syncingScroll = false;
+    }
+
+    private void OnHScroll(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_syncingScroll) return;
+        _syncingScroll = true;
+        Timeline.SetView(Timeline.Zoom, HScroll.Value);
+        _syncingScroll = false;
+    }
+
+    private double Fps()
+    {
+        var (clip, src) = TopVideoAt(Timeline.Playhead);
+        var s = clip != null ? src?.Stream(clip.StreamIndex) : Project.Sources.SelectMany(x => x.Streams).FirstOrDefault(x => x.Kind == TrackKind.Video);
+        return s is { Fps: > 0 } ? s.Fps : 25;
+    }
+
+    private void StepFrames(int n)
+    {
+        Timeline.SetPlayhead(Math.Max(0, Timeline.Playhead + n / Fps()), true);
+        Timeline.EnsurePlayheadVisible();
+    }
+
+    private void OnPrevFrame(object sender, RoutedEventArgs e) => StepFrames(-1);
+    private void OnNextFrame(object sender, RoutedEventArgs e) => StepFrames(1);
+
+    private void JumpKeyframe(bool forward)
+    {
+        var t = Timeline.Playhead;
+        var (clip, src) = TopVideoAt(t);
+        if (clip == null || src == null) return;
+        var ki = AppState.TryKeyframes(src, clip.StreamIndex);
+        if (ki == null) { SetStatus("Images clés en cours de lecture…"); return; }
+        var st = clip.SourceIn + (t - clip.TimelineStart);
+        double? target = forward ? ki.NextAfter(st) : (ki.PrevAtOrBefore(st - 0.001) is var p && p < st - 0.0005 ? p : null);
+        if (!target.HasValue) return;
+        Timeline.SetPlayhead(clip.TimelineStart + (target.Value - clip.SourceIn), true);
+        Timeline.EnsurePlayheadVisible();
+    }
+
+    private void OnPrevKey(object sender, RoutedEventArgs e) => JumpKeyframe(false);
+    private void OnNextKey(object sender, RoutedEventArgs e) => JumpKeyframe(true);
+
+    private void OnKeyDown(object sender, KeyEventArgs e)
+    {
+        if (Keyboard.FocusedElement is TextBox) return;
+        var ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
+        var shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+        switch (e.Key)
+        {
+            case Key.S when ctrl: SaveProject(shift); break;
+            case Key.S: OnSplit(this, e); break;
+            case Key.O when ctrl: OnOpenProject(this, e); break;
+            case Key.I when ctrl: OnImport(this, e); break;
+            case Key.E when ctrl: OnExport(this, e); break;
+            case Key.Z when ctrl: OnUndo(this, e); break;
+            case Key.Y when ctrl: OnRedo(this, e); break;
+            case Key.Delete: DeleteSelection(shift); break;
+            case Key.Left when ctrl: JumpKeyframe(false); break;
+            case Key.Right when ctrl: JumpKeyframe(true); break;
+            case Key.Left: StepFrames(shift ? -10 : -1); break;
+            case Key.Right: StepFrames(shift ? 10 : 1); break;
+            case Key.Home: Timeline.SetPlayhead(0, true); Timeline.EnsurePlayheadVisible(); break;
+            case Key.End: Timeline.SetPlayhead(Project.Duration, true); Timeline.EnsurePlayheadVisible(); break;
+            case Key.Space: OnPlay(this, e); break;
+            case Key.OemPlus or Key.Add: Timeline.ZoomBy(1.4); break;
+            case Key.OemMinus or Key.Subtract: Timeline.ZoomBy(1 / 1.4); break;
+            default: return;
+        }
+        e.Handled = true;
+    }
+
+    // ───────────────────────── Aperçu ─────────────────────────
+
+    private (Clip? clip, MediaSource? src) TopVideoAt(double t)
+    {
+        foreach (var tr in Project.Tracks.Where(x => x.Kind == TrackKind.Video && !x.Muted).Reverse())
+            foreach (var c in tr.Clips)
+                if (t >= c.TimelineStart && t < c.End) return (c, Project.Source(c.SourceId));
+        return (null, null);
+    }
+
+    private void SchedulePreview()
+    {
+        _previewCts?.Cancel();
+        var cts = _previewCts = new CancellationTokenSource();
+        var t = Timeline.Playhead;
+        _ = UpdatePreviewAsync(t, cts.Token);
+    }
+
+    private async Task UpdatePreviewAsync(double t, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(130, ct);
+            var (clip, src) = TopVideoAt(t);
+            if (clip == null || src == null || AppState.Tools == null || !File.Exists(src.Path))
+            {
+                PreviewImage.Source = null;
+                PreviewHint.Visibility = Project.Sources.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                return;
+            }
+            var bytes = await FrameGrabber.GrabAsync(AppState.Tools, src.Path, clip.SourceIn + (t - clip.TimelineStart), ct);
+            if (ct.IsCancellationRequested || bytes == null) return;
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.StreamSource = new MemoryStream(bytes);
+            bmp.EndInit();
+            bmp.Freeze();
+            PreviewImage.Source = bmp;
+            PreviewHint.Visibility = Visibility.Collapsed;
+        }
+        catch (OperationCanceledException) { }
+        catch { /* aperçu indisponible pour ce média */ }
+    }
+
+    private void OnPlay(object sender, RoutedEventArgs e)
+    {
+        var (clip, src) = TopVideoAt(Timeline.Playhead);
+        if (clip == null || src == null)
+        {
+            var a = Project.Tracks.Where(t => t.Kind == TrackKind.Audio && !t.Muted).SelectMany(t => t.Clips)
+                .FirstOrDefault(c => Timeline.Playhead >= c.TimelineStart && Timeline.Playhead < c.End);
+            if (a == null) return;
+            clip = a;
+            src = Project.Source(a.SourceId);
+        }
+        var play = AppState.Tools?.FfplayPath;
+        if (play == null || src == null)
+        {
+            SetStatus("ffplay est introuvable (installez FFmpeg complet via ⚙ > Mises à jour).");
+            return;
+        }
+        var psi = new ProcessStartInfo(play) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var a in new[] { "-hide_banner", "-loglevel", "error", "-autoexit", "-ss", Fmt.Sec(clip.SourceIn + (Timeline.Playhead - clip.TimelineStart)), "-window_title", "Lecture – " + src.FileName, src.Path })
+            psi.ArgumentList.Add(a);
+        try { Process.Start(psi); } catch (Exception ex) { SetStatus("Lecture impossible : " + ex.Message); }
+    }
+
+    // ───────────────────────── Export / réglages ─────────────────────────
+
+    private void OnExport(object sender, RoutedEventArgs e)
+    {
+        if (AppState.Tools == null) { SetStatus("FFmpeg est requis pour exporter (⚙ > Mises à jour)."); return; }
+        if (Project.Duration <= 0) { SetStatus("La timeline est vide."); return; }
+        new ExportWindow { Owner = this }.ShowDialog();
+    }
+
+    private void OnSettings(object sender, RoutedEventArgs e)
+    {
+        new SettingsWindow { Owner = this }.ShowDialog();
+        AppState.ReloadTools();
+        AfterEdit();
+    }
+
+    // ───────────────────────── Divers ─────────────────────────
+
+    private void UpdateTime()
+    {
+        TimeText.Text = Fmt.Timecode(Timeline.Playhead, Fps()) + "  /  " + Fmt.Timecode(Project.Duration, Fps());
+    }
+
+    private void UpdateStatus()
+    {
+        if (Timeline.Selection.Count == 0) return;
+        var clips = Project.AllClips.Where(c => Timeline.Selection.Contains(c.Id)).ToList();
+        if (clips.Count == 1)
+        {
+            var c = clips[0];
+            SetStatus($"{c.Name} · début {Fmt.Timecode(c.TimelineStart)} · durée {Fmt.Timecode(c.Length)} · source {Fmt.Timecode(c.SourceIn)}→{Fmt.Timecode(c.SourceOut)}");
+        }
+        else SetStatus($"{clips.Count} clips sélectionnés");
+    }
+
+    private void SetStatus(string s) => StatusText.Text = s;
+
+    public void ShowProgress(double? p, string text)
+    {
+        if (p == null) { StatusProgress.Visibility = Visibility.Collapsed; return; }
+        StatusProgress.Visibility = Visibility.Visible;
+        StatusProgress.Value = p.Value;
+        if (!string.IsNullOrEmpty(text)) SetStatus(text);
+    }
+}

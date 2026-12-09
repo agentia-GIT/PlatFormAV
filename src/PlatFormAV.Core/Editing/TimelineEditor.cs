@@ -1,0 +1,323 @@
+using PlatFormAV.Core.Models;
+
+namespace PlatFormAV.Core.Editing;
+
+public enum TrimEdge { Start, End }
+
+/// <summary>Opérations d'édition sur la timeline (non destructives : on ne touche jamais aux sources).</summary>
+public static class TimelineEditor
+{
+    public const double MinClipLength = 0.04;
+    private const double Eps = 1e-6;
+
+    public static Track AddTrack(Project p, TrackKind kind)
+    {
+        var n = p.Tracks.Count(t => t.Kind == kind) + 1;
+        var track = new Track { Kind = kind, Name = (kind == TrackKind.Video ? "V" : "A") + n };
+        if (kind == TrackKind.Video)
+        {
+            var lastVideo = p.Tracks.FindLastIndex(t => t.Kind == TrackKind.Video);
+            p.Tracks.Insert(lastVideo + 1, track);
+        }
+        else p.Tracks.Add(track);
+        return track;
+    }
+
+    public static Track NthTrack(Project p, TrackKind kind, int n)
+    {
+        while (p.Tracks.Count(t => t.Kind == kind) <= n) AddTrack(p, kind);
+        return p.Tracks.Where(t => t.Kind == kind).ElementAt(n);
+    }
+
+    /// <summary>
+    /// Ajoute une source : 1 clip vidéo + 1 clip par piste audio, tous liés (même GroupId).
+    /// Les flux sont posés en bout de timeline si l'emplacement demandé est occupé.
+    /// </summary>
+    public static List<Clip> AddSource(Project p, MediaSource src, double at = 0)
+    {
+        if (p.Source(src.Id) == null) p.Sources.Add(src);
+        var group = MediaSource.NewId();
+        var targets = new List<(StreamInfo s, Track t)>();
+
+        var v = src.Streams.FirstOrDefault(s => s.Kind == TrackKind.Video);
+        if (v != null) targets.Add((v, NthTrack(p, TrackKind.Video, 0)));
+        var ai = 0;
+        foreach (var a in src.Streams.Where(s => s.Kind == TrackKind.Audio))
+            targets.Add((a, NthTrack(p, TrackKind.Audio, ai++)));
+
+        var length = src.Duration > 0 ? src.Duration : targets.Select(t => t.s.Duration).DefaultIfEmpty(0).Max();
+        if (length <= 0 || targets.Count == 0) return new List<Clip>();
+
+        var start = Math.Max(0, at);
+        bool moved;
+        do
+        {
+            moved = false;
+            foreach (var (_, t) in targets)
+                foreach (var c in t.Clips)
+                    if (c.TimelineStart < start + length - Eps && c.End > start + Eps)
+                    {
+                        start = c.End;
+                        moved = true;
+                    }
+        } while (moved);
+
+        var created = new List<Clip>();
+        foreach (var (s, t) in targets)
+        {
+            var clip = new Clip
+            {
+                GroupId = group,
+                SourceId = src.Id,
+                StreamIndex = s.Index,
+                SourceIn = 0,
+                TimelineStart = start,
+                Length = length,
+                Name = src.FileName,
+            };
+            t.Clips.Add(clip);
+            t.Sort();
+            if (t.Kind == TrackKind.Audio && t.Language.Length == 0) t.Language = s.Language;
+            created.Add(clip);
+        }
+        return created;
+    }
+
+    private static HashSet<string> ExpandGroups(Project p, IEnumerable<string> ids)
+    {
+        var set = new HashSet<string>(ids);
+        var groups = p.AllClips.Where(c => set.Contains(c.Id)).Select(c => c.GroupId).ToHashSet();
+        foreach (var c in p.AllClips.Where(c => groups.Contains(c.GroupId))) set.Add(c.Id);
+        return set;
+    }
+
+    public static HashSet<string> WithLinked(Project p, IEnumerable<string> ids) => ExpandGroups(p, ids);
+
+    /// <summary>
+    /// Coupe à l'instant donné. Si des clips sont sélectionnés, seuls leurs groupes sont coupés ;
+    /// sinon tous les clips traversant l'instant sont coupés. Retourne les ids des morceaux de droite.
+    /// </summary>
+    public static List<string> Split(Project p, double time, IEnumerable<string>? selected = null)
+    {
+        var sel = selected?.ToList() ?? new List<string>();
+        var candidates = sel.Count > 0
+            ? p.AllClips.Where(c => ExpandGroups(p, sel).Contains(c.Id))
+            : p.AllClips;
+
+        var toSplit = candidates
+            .Where(c => time > c.TimelineStart + MinClipLength && time < c.End - MinClipLength)
+            .ToList();
+
+        var newGroups = new Dictionary<string, string>();
+        var rights = new List<string>();
+        foreach (var c in toSplit)
+        {
+            var track = p.TrackOf(c)!;
+            if (!newGroups.TryGetValue(c.GroupId, out var ng)) newGroups[c.GroupId] = ng = MediaSource.NewId();
+            var cut = time - c.TimelineStart;
+            var right = c.Copy();
+            right.Id = MediaSource.NewId();
+            right.GroupId = ng;
+            right.SourceIn = c.SourceIn + cut;
+            right.TimelineStart = time;
+            right.Length = c.Length - cut;
+            c.Length = cut;
+            track.Clips.Add(right);
+            rights.Add(right.Id);
+        }
+        foreach (var t in p.Tracks) t.Sort();
+        return rights;
+    }
+
+    public static int Delete(Project p, IEnumerable<string> ids, bool ripple)
+    {
+        var set = ExpandGroups(p, ids);
+        var count = 0;
+        foreach (var t in p.Tracks)
+        {
+            var removed = t.Clips.Where(c => set.Contains(c.Id)).OrderBy(c => c.TimelineStart).ToList();
+            if (removed.Count == 0) continue;
+            count += removed.Count;
+            t.Clips.RemoveAll(c => set.Contains(c.Id));
+            if (ripple)
+            {
+                foreach (var c in t.Clips)
+                {
+                    var shift = removed.Where(r => r.End <= c.TimelineStart + Eps).Sum(r => r.Length);
+                    c.TimelineStart -= shift;
+                }
+            }
+        }
+        return count;
+    }
+
+    /// <summary>
+    /// Déplace des clips (et leurs clips liés). Retourne false si le déplacement créerait un chevauchement.
+    /// <paramref name="targetTrack"/> n'est utilisable que pour un clip isolé, vers une piste du même type.
+    /// </summary>
+    public static bool Move(Project p, IEnumerable<string> ids, double delta, Track? targetTrack = null)
+    {
+        var set = ExpandGroups(p, ids);
+        var moving = p.AllClips.Where(c => set.Contains(c.Id)).ToList();
+        if (moving.Count == 0) return false;
+
+        var minStart = moving.Min(c => c.TimelineStart);
+        if (minStart + delta < 0) delta = -minStart;
+
+        if (targetTrack != null && (moving.Count != 1 || p.TrackOf(moving[0])!.Kind != targetTrack.Kind))
+            targetTrack = null;
+
+        foreach (var c in moving)
+        {
+            var dest = targetTrack ?? p.TrackOf(c)!;
+            var ns = c.TimelineStart + delta;
+            var ne = ns + c.Length;
+            foreach (var o in dest.Clips)
+            {
+                if (set.Contains(o.Id)) continue;
+                if (ns < o.End - Eps && ne > o.TimelineStart + Eps) return false;
+            }
+        }
+
+        foreach (var c in moving)
+        {
+            var from = p.TrackOf(c)!;
+            c.TimelineStart += delta;
+            if (targetTrack != null && targetTrack != from)
+            {
+                from.Clips.Remove(c);
+                targetTrack.Clips.Add(c);
+            }
+        }
+        foreach (var t in p.Tracks) t.Sort();
+        return true;
+    }
+
+    /// <summary>Rogne un bord du clip (et de ses clips liés) ; la valeur est ramenée dans les limites valides.</summary>
+    public static bool Trim(Project p, string clipId, TrimEdge edge, double newTime)
+    {
+        var primary = p.FindClip(clipId);
+        if (primary == null) return false;
+        var set = ExpandGroups(p, new[] { clipId });
+        var members = p.AllClips.Where(c => set.Contains(c.Id)).ToList();
+
+        double delta = edge == TrimEdge.Start ? newTime - primary.TimelineStart : newTime - primary.End;
+        double lo = double.NegativeInfinity, hi = double.PositiveInfinity;
+
+        foreach (var c in members)
+        {
+            var track = p.TrackOf(c)!;
+            var src = p.Source(c.SourceId);
+            var maxSrc = src?.Duration ?? double.PositiveInfinity;
+            if (edge == TrimEdge.Start)
+            {
+                var prevEnd = track.Clips.Where(o => !set.Contains(o.Id) && o.End <= c.TimelineStart + Eps)
+                    .Select(o => o.End).DefaultIfEmpty(0).Max();
+                lo = Math.Max(lo, Math.Max(-c.SourceIn, prevEnd - c.TimelineStart));
+                hi = Math.Min(hi, c.Length - MinClipLength);
+            }
+            else
+            {
+                var nextStart = track.Clips.Where(o => !set.Contains(o.Id) && o.TimelineStart >= c.End - Eps)
+                    .Select(o => o.TimelineStart).DefaultIfEmpty(double.PositiveInfinity).Min();
+                lo = Math.Max(lo, MinClipLength - c.Length);
+                hi = Math.Min(hi, Math.Min(maxSrc - c.SourceOut, nextStart - c.End));
+            }
+        }
+        if (lo > hi) return false;
+        delta = Math.Clamp(delta, lo, hi);
+        if (Math.Abs(delta) < Eps) return false;
+
+        foreach (var c in members)
+        {
+            if (edge == TrimEdge.Start)
+            {
+                c.SourceIn += delta;
+                c.TimelineStart += delta;
+                c.Length -= delta;
+            }
+            else c.Length += delta;
+        }
+        return true;
+    }
+
+    public static void Unlink(Project p, IEnumerable<string> ids)
+    {
+        foreach (var c in p.AllClips.Where(c => ids.Contains(c.Id))) c.GroupId = MediaSource.NewId();
+    }
+
+    public static void Link(Project p, IEnumerable<string> ids)
+    {
+        var g = MediaSource.NewId();
+        foreach (var c in p.AllClips.Where(c => ids.Contains(c.Id))) c.GroupId = g;
+    }
+
+    public static List<double> SnapPoints(Project p, IEnumerable<string>? exclude, double playhead)
+    {
+        var ex = exclude != null ? ExpandGroups(p, exclude) : new HashSet<string>();
+        var pts = new List<double> { 0, playhead };
+        foreach (var c in p.AllClips.Where(c => !ex.Contains(c.Id)))
+        {
+            pts.Add(c.TimelineStart);
+            pts.Add(c.End);
+        }
+        return pts;
+    }
+
+    public static double Snap(double t, IReadOnlyCollection<double> points, double threshold)
+    {
+        var best = t;
+        var bestD = threshold;
+        foreach (var x in points)
+        {
+            var d = Math.Abs(x - t);
+            if (d <= bestD) { bestD = d; best = x; }
+        }
+        return best;
+    }
+}
+
+/// <summary>Annuler / rétablir par instantanés du projet.</summary>
+public sealed class UndoStack
+{
+    private readonly Stack<string> _undo = new();
+    private readonly Stack<string> _redo = new();
+    private const int Max = 200;
+
+    public bool CanUndo => _undo.Count > 0;
+    public bool CanRedo => _redo.Count > 0;
+
+    /// <summary>À appeler AVANT chaque modification.</summary>
+    public void Capture(Project p)
+    {
+        _undo.Push(p.ToJson());
+        _redo.Clear();
+        if (_undo.Count > Max)
+        {
+            var keep = _undo.Reverse().Skip(_undo.Count - Max).Reverse().ToArray();
+            _undo.Clear();
+            foreach (var s in keep.Reverse()) _undo.Push(s);
+        }
+    }
+
+    public bool Undo(Project p)
+    {
+        if (_undo.Count == 0) return false;
+        _redo.Push(p.ToJson());
+        p.CopyFrom(Project.FromJson(_undo.Pop()));
+        return true;
+    }
+
+    public bool Redo(Project p)
+    {
+        if (_redo.Count == 0) return false;
+        _undo.Push(p.ToJson());
+        p.CopyFrom(Project.FromJson(_redo.Pop()));
+        return true;
+    }
+
+    /// <summary>Retire le dernier instantané (action annulée avant toute modification).</summary>
+    public void DropLast() { if (_undo.Count > 0) _undo.Pop(); }
+
+    public void Clear() { _undo.Clear(); _redo.Clear(); }
+}

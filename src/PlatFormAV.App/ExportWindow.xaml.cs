@@ -1,0 +1,283 @@
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using Microsoft.Win32;
+using PlatFormAV.Core.Export;
+using PlatFormAV.Core.Hardware;
+using PlatFormAV.Core.Media;
+using PlatFormAV.Core.Models;
+using PlatFormAV.Core.Settings;
+using static PlatFormAV.App.UiHelpers;
+
+namespace PlatFormAV.App;
+
+public partial class ExportWindow : Window
+{
+    private readonly RadioButton _lossless = new() { Content = "Sans recompression — copie des flux (coupes alignées sur les images clés)", IsChecked = true, GroupName = "mode" };
+    private readonly RadioButton _encode = new() { Content = "Encodage HEVC / x265 — qualité optimisée, débit ≥ source", GroupName = "mode" };
+    private readonly TextBox _output = Box("", 520);
+    private readonly ComboBox _container = Combo(("MKV", ContainerFormat.Mkv), ("MP4", ContainerFormat.Mp4));
+    private readonly StackPanel _encPanel = new();
+    private readonly ComboBox _encoder = Combo(("Automatique", VideoEncoder.Auto), ("x265 – processeur", VideoEncoder.X265Cpu),
+        ("NVIDIA NVENC", VideoEncoder.Nvenc), ("AMD AMF", VideoEncoder.Amf), ("Intel Quick Sync", VideoEncoder.Qsv));
+    private readonly ComboBox _preset = Combo(("ultrafast", "ultrafast"), ("superfast", "superfast"), ("veryfast", "veryfast"), ("faster", "faster"), ("fast", "fast"),
+        ("medium", "medium"), ("slow", "slow"), ("slower", "slower"), ("veryslow", "veryslow"));
+    private readonly ComboBox _rate = Combo(("Débit de la source × facteur", RateMode.MatchSource), ("Qualité constante (CRF)", RateMode.Crf));
+    private readonly TextBox _factor = Box("1.05", 60);
+    private readonly TextBox _crf = Box("16", 60);
+    private readonly CheckBox _tenBit = new() { Content = "10 bits" };
+    private readonly CheckBox _twoPass = new() { Content = "Deux passes (x265 CPU)" };
+    private readonly CheckBox _audioCopy = new() { Content = "Audio : copie sans recompression quand possible" };
+    private readonly ComboBox _audioCodec = Combo(("Automatique", "auto"), ("FLAC", "flac"), ("AAC", "aac"), ("AC-3", "ac3"), ("E-AC-3", "eac3"));
+    private readonly TextBlock _hint = Note("");
+
+    private CancellationTokenSource? _cts;
+    private bool _running;
+    private ExportPlan? _lastPlan;
+
+    public ExportWindow()
+    {
+        InitializeComponent();
+        var s = AppState.Settings;
+        Select(_container, s.Container);
+        Select(_encoder, s.Encoder);
+        Select(_preset, s.X265Preset);
+        Select(_rate, s.RateMode);
+        _factor.Text = s.BitrateFactor.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+        _crf.Text = s.Crf.ToString();
+        _tenBit.IsChecked = s.TenBit;
+        _twoPass.IsChecked = s.TwoPass;
+        _audioCopy.IsChecked = s.AudioCopyWhenPossible;
+        Select(_audioCodec, s.AudioCodec);
+
+        Form.Children.Add(_lossless);
+        Form.Children.Add(_encode);
+        Form.Children.Add(_hint);
+        var outRow = new StackPanel { Orientation = Orientation.Horizontal };
+        outRow.Children.Add(_output);
+        var browse = new Button { Content = "Parcourir…" };
+        browse.Click += OnBrowse;
+        outRow.Children.Add(browse);
+        Row(Form, "Fichier de sortie", outRow);
+        Row(Form, "Conteneur", _container);
+
+        Row(_encPanel, "Encodeur", _encoder);
+        Row(_encPanel, "Preset x265", _preset);
+        Row(_encPanel, "Contrôle du débit", _rate);
+        Row(_encPanel, "Facteur de débit (≥ 1)", _factor, "Débit cible = débit vidéo de la source × facteur.");
+        Row(_encPanel, "CRF / CQ", _crf);
+        var checks = new WrapPanel();
+        foreach (var c in new UIElement[] { _tenBit, _twoPass, _audioCopy })
+        {
+            ((FrameworkElement)c).Margin = new Thickness(0, 2, 18, 2);
+            checks.Children.Add(c);
+        }
+        _encPanel.Children.Add(checks);
+        Row(_encPanel, "Codec audio (si recompression)", _audioCodec);
+        Form.Children.Add(_encPanel);
+
+        _lossless.Checked += (_, _) => UpdateMode();
+        _encode.Checked += (_, _) => UpdateMode();
+        _container.SelectionChanged += (_, _) => FixExtension();
+        UpdateMode();
+
+        var first = AppState.Project.Sources.FirstOrDefault();
+        var dir = !string.IsNullOrEmpty(s.LastExportDir) && Directory.Exists(s.LastExportDir) ? s.LastExportDir
+            : first != null ? Path.GetDirectoryName(first.Path) ?? "" : Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+        _output.Text = Path.Combine(dir, (string.IsNullOrWhiteSpace(AppState.Project.Name) || AppState.Project.Name == "Sans titre" ? "montage" : AppState.Project.Name)
+                                         + (Value<ContainerFormat>(_container) == ContainerFormat.Mp4 ? ".mp4" : ".mkv"));
+    }
+
+    private void UpdateMode()
+    {
+        var enc = _encode.IsChecked == true;
+        _encPanel.Visibility = enc ? Visibility.Visible : Visibility.Collapsed;
+        _hint.Text = enc
+            ? "Encode la timeline complète (pistes vidéo superposées, trous, gain audio). L'audio est copié tel quel quand la piste n'est pas modifiée."
+            : "Aucune recompression : les flux sont copiés tels quels. Les coupes reculent sur l'image clé précédente ; les vides d'une piste sont refermés ; une seule piste vidéo par flux de sortie.";
+    }
+
+    private void FixExtension()
+    {
+        if (string.IsNullOrWhiteSpace(_output.Text)) return;
+        _output.Text = Path.ChangeExtension(_output.Text, Value<ContainerFormat>(_container) == ContainerFormat.Mp4 ? ".mp4" : ".mkv");
+    }
+
+    private void OnBrowse(object sender, RoutedEventArgs e)
+    {
+        var mp4 = Value<ContainerFormat>(_container) == ContainerFormat.Mp4;
+        var dlg = new SaveFileDialog
+        {
+            Filter = mp4 ? "MP4 (*.mp4)|*.mp4" : "Matroska (*.mkv)|*.mkv",
+            FileName = Path.GetFileName(_output.Text),
+            InitialDirectory = Path.GetDirectoryName(_output.Text),
+        };
+        if (dlg.ShowDialog(this) == true) _output.Text = dlg.FileName;
+    }
+
+    private ExportOptions BuildOptions()
+    {
+        var o = ExportOptions.From(AppState.Settings);
+        o.OutputPath = _output.Text.Trim();
+        o.Mode = _encode.IsChecked == true ? ExportMode.EncodeX265 : ExportMode.Lossless;
+        o.Container = Value<ContainerFormat>(_container);
+        o.Encoder = Value<VideoEncoder>(_encoder);
+        o.X265Preset = Value<string>(_preset);
+        o.RateMode = Value<RateMode>(_rate);
+        o.BitrateFactor = Math.Clamp(Dbl(_factor, 1.05), 1.0, 4.0);
+        o.Crf = Math.Clamp(Int(_crf, 16), 0, 51);
+        o.TenBit = _tenBit.IsChecked == true;
+        o.TwoPass = _twoPass.IsChecked == true;
+        o.AudioCopyWhenPossible = _audioCopy.IsChecked == true;
+        o.AudioCodec = Value<string>(_audioCodec);
+        // En mode Auto, l'encodeur matériel n'est retenu que si l'utilisateur a choisi un preset rapide.
+        return o;
+    }
+
+    private async Task<ExportPlan?> BuildPlanAsync(ExportOptions o)
+    {
+        var project = AppState.Project;
+        var tools = AppState.Tools!;
+        var cache = new Dictionary<string, KeyframeIndex?>();
+        if (o.Mode == ExportMode.Lossless)
+        {
+            foreach (var c in project.AllClips.Where(c => project.TrackOf(c)?.Kind == TrackKind.Video))
+            {
+                var src = project.Source(c.SourceId);
+                if (src == null) continue;
+                var key = src.Id + ":" + c.StreamIndex;
+                if (cache.ContainsKey(key)) continue;
+                Log($"Lecture des images clés de {src.FileName}…");
+                cache[key] = await AppState.KeyframesAsync(src, c.StreamIndex);
+            }
+        }
+        try
+        {
+            return ExportPlanner.Build(project, o, (s, i) => cache.TryGetValue(s.Id + ":" + i, out var k) ? k : null, AppState.Hardware, tools);
+        }
+        catch (Exception ex)
+        {
+            Log("✖ " + ex.Message);
+            return null;
+        }
+    }
+
+    private async void OnCheck(object sender, RoutedEventArgs e)
+    {
+        var o = BuildOptions();
+        if (string.IsNullOrWhiteSpace(o.OutputPath)) o.OutputPath = Path.Combine(Path.GetTempPath(), "apercu.mkv");
+        var plan = await BuildPlanAsync(o);
+        if (plan == null) return;
+        _lastPlan = plan;
+        Log($"Plan : {plan.Summary}  ({plan.Steps.Count} étape(s))");
+        if (plan.Warnings.Count == 0) Log("Aucun avertissement.");
+        foreach (var w in plan.Warnings) Log("⚠ " + w);
+    }
+
+    private void OnCopy(object sender, RoutedEventArgs e)
+    {
+        if (_lastPlan == null) { Log("Cliquez d'abord sur « Vérifier le plan »."); return; }
+        var sb = new StringBuilder();
+        foreach (var s in _lastPlan.Steps) sb.AppendLine(s.ToCommandLine(AppState.Tools!.FfmpegPath)).AppendLine();
+        Clipboard.SetText(sb.ToString());
+        Log("Commandes copiées dans le presse-papiers.");
+    }
+
+    private async void OnStart(object sender, RoutedEventArgs e)
+    {
+        if (_running) { _cts?.Cancel(); return; }
+        var o = BuildOptions();
+        if (string.IsNullOrWhiteSpace(o.OutputPath)) { Log("✖ Choisissez un fichier de sortie."); return; }
+        if (File.Exists(o.OutputPath) &&
+            MessageBox.Show(this, "Le fichier existe déjà. Le remplacer ?", "Exporter", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        if (AppState.Project.Sources.Any(s => !File.Exists(s.Path)))
+        {
+            Log("✖ Certaines sources sont introuvables : " + string.Join(", ", AppState.Project.Sources.Where(s => !File.Exists(s.Path)).Select(s => s.FileName)));
+            return;
+        }
+
+        SetRunning(true);
+        _cts = new CancellationTokenSource();
+        try
+        {
+            var plan = await BuildPlanAsync(o);
+            if (plan == null) return;
+            _lastPlan = plan;
+            Log($"Plan : {plan.Summary}");
+            foreach (var w in plan.Warnings) Log("⚠ " + w);
+
+            var progress = new Progress<ExportProgress>(p =>
+            {
+                Bar.Value = p.Fraction;
+                StepText.Text = $"{p.StepTitle} ({p.StepIndex}/{p.StepCount}) · {p.Fraction:P0}"
+                                + (string.IsNullOrEmpty(p.Speed) ? "" : $" · vitesse {p.Speed}")
+                                + (p.Eta.HasValue ? $" · reste ≈ {p.Eta.Value:hh\\:mm\\:ss}" : "");
+            });
+            var sw = Stopwatch.StartNew();
+            await ExportRunner.RunAsync(plan, AppState.Tools!, AppState.Settings.ProcessPriority, progress, Log, _cts.Token);
+            sw.Stop();
+
+            AppState.Settings.LastExportDir = Path.GetDirectoryName(o.OutputPath) ?? "";
+            AppState.Save();
+            await ReportAsync(o, sw.Elapsed);
+            OpenBtn.Visibility = Visibility.Visible;
+        }
+        catch (OperationCanceledException) { Log("Export annulé."); StepText.Text = "Annulé"; Bar.Value = 0; }
+        catch (ExportException ex)
+        {
+            Log("✖ " + ex.Message);
+            Log(ex.FfmpegLog);
+            MessageBox.Show(this, ex.Message + "\n\nConsultez le journal de la fenêtre pour le détail.", "Export échoué", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        catch (Exception ex) { Log("✖ " + ex.Message); }
+        finally { SetRunning(false); }
+    }
+
+    private async Task ReportAsync(ExportOptions o, TimeSpan elapsed)
+    {
+        try
+        {
+            var size = new FileInfo(o.OutputPath).Length;
+            var res = await MediaProbe.ProbeAsync(AppState.Tools!, o.OutputPath);
+            var kbps = res.Duration > 0 ? size * 8 / res.Duration / 1000 : 0;
+            Log($"✔ Terminé en {elapsed:hh\\:mm\\:ss} · {size / 1048576.0:0.#} Mo · débit global ≈ {kbps:0} kb/s · durée {Fmt.Timecode(res.Duration)}");
+            if (o.Mode == ExportMode.EncodeX265)
+            {
+                var srcMax = AppState.Project.Sources.SelectMany(s => s.Streams).Where(s => s.Kind == TrackKind.Video).Select(s => s.BitRate).DefaultIfEmpty(0).Max() / 1000;
+                var outV = res.FirstVideo?.BitRate / 1000 ?? 0;
+                if (outV > 0 && srcMax > 0)
+                    Log($"Débit vidéo : source ≈ {srcMax} kb/s → sortie ≈ {outV} kb/s" + (outV + 1 < srcMax ? "  ⚠ inférieur à la source" : "  ✔ ≥ source"));
+            }
+            StepText.Text = "Terminé";
+        }
+        catch { StepText.Text = "Terminé"; }
+    }
+
+    private void SetRunning(bool on)
+    {
+        _running = on;
+        StartBtn.Content = on ? "Annuler l'export" : "Exporter";
+        Form.IsEnabled = !on;
+        CheckBtn.IsEnabled = !on;
+        CloseBtn.IsEnabled = !on;
+        if (on) { Bar.Value = 0; StepText.Text = "Préparation…"; OpenBtn.Visibility = Visibility.Collapsed; }
+    }
+
+    private void OnOpenFolder(object sender, RoutedEventArgs e)
+    {
+        var o = _output.Text.Trim();
+        if (File.Exists(o)) Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{o}\"") { UseShellExecute = true });
+    }
+
+    private void OnClose(object sender, RoutedEventArgs e) => Close();
+
+    private void Log(string line)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(() => Log(line)); return; }
+        if (LogBox.Text.Length > 200_000) LogBox.Text = LogBox.Text[100_000..];
+        LogBox.AppendText(line + Environment.NewLine);
+        LogBox.ScrollToEnd();
+    }
+}

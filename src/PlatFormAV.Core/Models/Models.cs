@@ -1,0 +1,132 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace PlatFormAV.Core.Models;
+
+public enum TrackKind { Video, Audio }
+
+/// <summary>Un flux (vidéo ou audio) d'un fichier source, tel que vu par ffprobe.</summary>
+public sealed class StreamInfo
+{
+    public int Index { get; set; }
+    public TrackKind Kind { get; set; }
+    public string Codec { get; set; } = "";
+    public string Profile { get; set; } = "";
+    public int Width { get; set; }
+    public int Height { get; set; }
+    public double Fps { get; set; }
+    /// <summary>Cadence exacte sous forme rationnelle (ex. 24000/1001).</summary>
+    public string FpsText { get; set; } = "";
+    public string PixFmt { get; set; } = "";
+    public int BitDepth { get; set; } = 8;
+    public string ColorSpace { get; set; } = "";
+    public string ColorTransfer { get; set; } = "";
+    public string ColorPrimaries { get; set; } = "";
+    public string ColorRange { get; set; } = "";
+    public int Channels { get; set; }
+    public string ChannelLayout { get; set; } = "";
+    public int SampleRate { get; set; }
+    /// <summary>Débit en bits/s (0 si inconnu).</summary>
+    public long BitRate { get; set; }
+    public string Language { get; set; } = "";
+    public string Title { get; set; } = "";
+    public double Duration { get; set; }
+
+    [JsonIgnore]
+    public bool IsHdr => ColorTransfer is "smpte2084" or "arib-std-b67";
+
+    [JsonIgnore]
+    public string Summary => Kind == TrackKind.Video
+        ? $"{Codec.ToUpperInvariant()} {Width}x{Height} {Fps.ToString("0.###", CultureInfo.InvariantCulture)} fps {BitDepth}-bit"
+        : $"{Codec.ToUpperInvariant()} {Channels}ch {SampleRate / 1000.0:0.#} kHz" + (Language.Length > 0 ? $" [{Language}]" : "");
+}
+
+public sealed class MediaSource
+{
+    public string Id { get; set; } = NewId();
+    public string Path { get; set; } = "";
+    public double Duration { get; set; }
+    /// <summary>
+    /// start_time du conteneur. Le « temps source » de l'application est toujours exprimé relativement à cette valeur,
+    /// comme le fait l'option -ss de ffmpeg.
+    /// </summary>
+    public double StartTime { get; set; }
+    public long FormatBitRate { get; set; }
+    public string FormatName { get; set; } = "";
+    public List<StreamInfo> Streams { get; set; } = new();
+
+    public static string NewId() => Guid.NewGuid().ToString("N")[..10];
+
+    [JsonIgnore] public string FileName => System.IO.Path.GetFileName(Path);
+    public StreamInfo? Stream(int index) => Streams.FirstOrDefault(s => s.Index == index);
+    public StreamInfo? FirstVideo => Streams.FirstOrDefault(s => s.Kind == TrackKind.Video);
+}
+
+public sealed class Clip
+{
+    public string Id { get; set; } = MediaSource.NewId();
+    /// <summary>Les clips partageant le même GroupId sont liés (déplacés/coupés/supprimés ensemble).</summary>
+    public string GroupId { get; set; } = MediaSource.NewId();
+    public string SourceId { get; set; } = "";
+    public int StreamIndex { get; set; }
+    /// <summary>Point d'entrée dans la source (secondes).</summary>
+    public double SourceIn { get; set; }
+    /// <summary>Position sur la timeline (secondes).</summary>
+    public double TimelineStart { get; set; }
+    /// <summary>Durée du clip (secondes).</summary>
+    public double Length { get; set; }
+    public double GainDb { get; set; }
+    public string Name { get; set; } = "";
+
+    [JsonIgnore] public double End => TimelineStart + Length;
+    [JsonIgnore] public double SourceOut => SourceIn + Length;
+
+    public Clip Copy() => (Clip)MemberwiseClone();
+}
+
+public sealed class Track
+{
+    public string Id { get; set; } = MediaSource.NewId();
+    public TrackKind Kind { get; set; }
+    public string Name { get; set; } = "";
+    public string Language { get; set; } = "";
+    public bool Muted { get; set; }
+    public List<Clip> Clips { get; set; } = new();
+
+    public void Sort() => Clips.Sort((a, b) => a.TimelineStart.CompareTo(b.TimelineStart));
+}
+
+public sealed class Project
+{
+    public int FormatVersion { get; set; } = 1;
+    public string Name { get; set; } = "Sans titre";
+    public List<MediaSource> Sources { get; set; } = new();
+    public List<Track> Tracks { get; set; } = new();
+
+    [JsonIgnore]
+    public double Duration => Tracks.SelectMany(t => t.Clips).Select(c => c.End).DefaultIfEmpty(0).Max();
+
+    public MediaSource? Source(string id) => Sources.FirstOrDefault(s => s.Id == id);
+    public IEnumerable<Clip> AllClips => Tracks.SelectMany(t => t.Clips);
+    public Clip? FindClip(string id) => AllClips.FirstOrDefault(c => c.Id == id);
+    public Track? TrackOf(Clip clip) => Tracks.FirstOrDefault(t => t.Clips.Contains(clip));
+
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() },
+    };
+
+    public string ToJson() => JsonSerializer.Serialize(this, Json);
+    public static Project FromJson(string json) => JsonSerializer.Deserialize<Project>(json, Json) ?? new Project();
+
+    public Project Clone() => FromJson(ToJson());
+
+    public void CopyFrom(Project other)
+    {
+        Name = other.Name;
+        Sources = other.Sources;
+        Tracks = other.Tracks;
+    }
+}

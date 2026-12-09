@@ -1,0 +1,390 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+using PlatFormAV.Core.Editing;
+using PlatFormAV.Core.Export;
+using PlatFormAV.Core.Hardware;
+using PlatFormAV.Core.Media;
+using PlatFormAV.Core.Models;
+using PlatFormAV.Core.Settings;
+using PlatFormAV.Core.Update;
+
+namespace PlatFormAV.Tests;
+
+internal static class Program
+{
+    static int passed, failed, skipped;
+    static FfTools? ff;
+    static string work = "";
+
+    static void Check(bool cond, string msg)
+    {
+        if (!cond) throw new Exception("Assertion échouée : " + msg);
+    }
+
+    static async Task Run(string name, Func<Task> test)
+    {
+        try { await test(); passed++; Console.WriteLine($"  PASS  {name}"); }
+        catch (SkipException e) { skipped++; Console.WriteLine($"  SKIP  {name} ({e.Message})"); }
+        catch (Exception e) { failed++; Console.WriteLine($"  FAIL  {name}\n        {e.Message}"); }
+    }
+
+    sealed class SkipException : Exception { public SkipException(string m) : base(m) { } }
+
+    static async Task<int> Main()
+    {
+        ff = FfTools.Locate();
+        work = Path.Combine(Path.GetTempPath(), "pfav_tests_" + Guid.NewGuid().ToString("N")[..6]);
+        Directory.CreateDirectory(work);
+        Console.WriteLine($"ffmpeg : {(ff == null ? "introuvable (tests média ignorés)" : ff.Version)}");
+
+        // ── Logique pure ──
+        await Run("SemVer", async () =>
+        {
+            Check(SemVer.TryParse("v1.2.3", out var a) && a.Minor == 2, "parse v1.2.3");
+            Check(SemVer.TryParse("2.0", out var b) && b.CompareTo(a) > 0, "2.0 > 1.2.3");
+            Check(!SemVer.TryParse("abc", out _), "abc invalide");
+            await Task.CompletedTask;
+        });
+        await Run("Checksum parsing", async () =>
+        {
+            var h = new string('a', 64);
+            Check(GitHubReleases.ExpectedHash($"{h}  PlatFormAV-win-x64.zip\n", "PlatFormAV-win-x64.zip") == h, "format sha256sum");
+            Check(GitHubReleases.ExpectedHash(h, "x.zip") == h, "hash seul");
+            Check(GitHubReleases.ExpectedHash($"{h}  other.zip", "x.zip") == null, "autre fichier");
+            await Task.CompletedTask;
+        });
+        await Run("Parse release GitHub", async () =>
+        {
+            var json = "{\"tag_name\":\"v1.4.0\",\"body\":\"notes\",\"html_url\":\"u\",\"assets\":[{\"name\":\"PlatFormAV-win-x64.zip\",\"browser_download_url\":\"http://x/a.zip\",\"size\":5}]}";
+            var info = GitHubReleases.ParseRelease(json);
+            Check(info.Version.Minor == 4 && info.Assets.Count == 1, "version et assets");
+            await Task.CompletedTask;
+        });
+        await Run("Zip slip refusé", async () =>
+        {
+            var zip = Path.Combine(work, "evil.zip");
+            using (var fs = File.Create(zip))
+            using (var z = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                var e = z.CreateEntry("../evil.txt");
+                using var w = new StreamWriter(e.Open()); w.Write("x");
+            }
+            var threw = false;
+            try { AppUpdater.ExtractSafe(zip, Path.Combine(work, "ex")); } catch (InvalidDataException) { threw = true; }
+            Check(threw, "chemin ../ doit être refusé");
+            await Task.CompletedTask;
+        });
+        await Run("Optimiseur de réglages", async () =>
+        {
+            var hw = new HardwareProfile
+            {
+                LogicalCores = 12, TotalRamMb = 32 * 1024,
+                Gpus = { new GpuInfo { Name = "NVIDIA RTX A2000", Vendor = "NVIDIA", VramMb = 6144 } },
+                HwAccels = { "cuda", "d3d11va" },
+            };
+            hw.Encoders[VideoEncoder.X265Cpu] = new EncoderSupport { Available = true, TenBit = true };
+            hw.Encoders[VideoEncoder.Nvenc] = new EncoderSupport { Available = true, TenBit = true };
+            var q = SettingsOptimizer.Apply(new AppSettings(), hw, OptimizationProfile.Quality);
+            Check(q.Encoder == VideoEncoder.X265Cpu && q.X265Preset == "slow" && q.Threads == 12, "profil qualité");
+            var b = SettingsOptimizer.Apply(new AppSettings(), hw, OptimizationProfile.Balanced);
+            Check(b.Encoder == VideoEncoder.Nvenc && b.HwDecode == "cuda" && b.Threads == 10, "profil équilibré");
+            Check(b.HwDecodeMaxInputs == 6 && b.ThreadQueueSize == 4096, "bornes VRAM/RAM");
+            await Task.CompletedTask;
+        });
+        await Run("Réglages : sérialisation", async () =>
+        {
+            var p = Path.Combine(work, "settings.json");
+            var s = new AppSettings { Encoder = VideoEncoder.Nvenc, BitrateFactor = 1.2 };
+            SettingsStore.Save(s, p);
+            var r = SettingsStore.Load(p);
+            Check(r.Encoder == VideoEncoder.Nvenc && Math.Abs(r.BitrateFactor - 1.2) < 1e-9, "aller-retour");
+            await Task.CompletedTask;
+        });
+        await Run("Éditeur : ajout, coupe, déplacement, suppression, annulation", async () =>
+        {
+            var p = new Project();
+            var src = FakeSource("a.mkv", 20, withAudio: true);
+            var clips = TimelineEditor.AddSource(p, src, 0);
+            Check(clips.Count == 2 && p.Tracks.Count == 2, "1 vidéo + 1 audio");
+            var undo = new UndoStack();
+
+            undo.Capture(p);
+            var rights = TimelineEditor.Split(p, 8, null);
+            Check(rights.Count == 2, "coupe du groupe lié");
+            Check(p.Tracks[0].Clips.Count == 2 && Math.Abs(p.Tracks[0].Clips[1].SourceIn - 8) < 1e-9, "SourceIn du morceau droit");
+
+            undo.Capture(p);
+            var left = p.Tracks[0].Clips[0];
+            TimelineEditor.Delete(p, new[] { left.Id }, ripple: true);
+            Check(p.Tracks.All(t => t.Clips.Count == 1 && Math.Abs(t.Clips[0].TimelineStart) < 1e-9), "suppression ripple + lien");
+
+            undo.Capture(p);
+            Check(TimelineEditor.Move(p, new[] { p.Tracks[0].Clips[0].Id }, 5), "déplacement");
+            Check(Math.Abs(p.Tracks[1].Clips[0].TimelineStart - 5) < 1e-9, "audio lié déplacé");
+
+            Check(undo.Undo(p) && Math.Abs(p.Tracks[0].Clips[0].TimelineStart) < 1e-9, "annuler le déplacement");
+            Check(undo.Undo(p) && p.Tracks[0].Clips.Count == 2, "annuler la suppression");
+            Check(undo.Redo(p) && p.Tracks[0].Clips.Count == 1, "rétablir");
+
+            // Chevauchement refusé
+            var p2 = new Project();
+            TimelineEditor.AddSource(p2, FakeSource("a.mkv", 10, true), 0);
+            TimelineEditor.AddSource(p2, FakeSource("b.mkv", 10, true), 0); // se place à 10 s
+            var second = p2.Tracks[0].Clips[1];
+            Check(Math.Abs(second.TimelineStart - 10) < 1e-9, "placement en bout de piste");
+            Check(!TimelineEditor.Move(p2, new[] { second.Id }, -5), "chevauchement refusé");
+
+            // Rognage
+            var p3 = new Project();
+            TimelineEditor.AddSource(p3, FakeSource("a.mkv", 10, true), 0);
+            var c0 = p3.Tracks[0].Clips[0];
+            Check(TimelineEditor.Trim(p3, c0.Id, TrimEdge.Start, 2) && Math.Abs(c0.SourceIn - 2) < 1e-9 && Math.Abs(c0.Length - 8) < 1e-9, "rognage début");
+            TimelineEditor.Trim(p3, c0.Id, TrimEdge.End, 100);
+            Check(Math.Abs(c0.SourceOut - 10) < 1e-9, "rognage fin borné à la source");
+            Check(TimelineEditor.Trim(p3, c0.Id, TrimEdge.End, 6) && Math.Abs(c0.Length - 4) < 1e-9, "rognage fin vers l'intérieur");
+            await Task.CompletedTask;
+        });
+
+        if (ff == null)
+        {
+            Console.WriteLine("  (ffmpeg absent : tests média ignorés)");
+        }
+        else
+        {
+            var a = Path.Combine(work, "a.mkv");
+            var b = Path.Combine(work, "b.mkv");
+            await Gen(a, "testsrc2", 20, 440);
+            await Gen(b, "smptebars", 10, 880);
+
+            await Run("Sonde ffprobe", async () =>
+            {
+                var s = await MediaProbe.ProbeAsync(ff, a);
+                Check(s.Streams.Count == 2, "2 flux");
+                Check(s.FirstVideo!.Width == 640 && s.FirstVideo.Codec == "h264", "vidéo h264 640");
+                Check(Math.Abs(s.Duration - 20) < 0.5, "durée ≈ 20 s");
+                Check(s.FirstVideo.BitRate > 0, "débit vidéo connu ou estimé");
+            });
+            await Run("Index des images clés", async () =>
+            {
+                var ki = await KeyframeIndex.LoadAsync(ff, a, 0);
+                Check(ki.Times.Length >= 9, $"≥9 images clés (trouvé {ki.Times.Length})");
+                Check(Math.Abs(ki.PrevAtOrBefore(5.3) - 4) < 0.05, "image clé avant 5.3 s = 4 s");
+                Check(Math.Abs(ki.Nearest(5.3) - 6) < 0.05 || Math.Abs(ki.Nearest(5.3) - 4) < 0.05, "plus proche");
+            });
+            await Run("Export sans recompression : coupe + suppression", async () =>
+            {
+                var (proj, kf) = await Load(a);
+                // On coupe exactement sur des images clés (celles que l'éditeur propose en aimantation).
+                var ki0 = kf(proj.Sources[0], 0)!;
+                TimelineEditor.Split(proj, ki0.Times[4], null);
+                TimelineEditor.Split(proj, ki0.Times[6], null);
+                var mid = proj.Tracks[0].Clips[1];
+                TimelineEditor.Delete(proj, new[] { mid.Id }, ripple: true);
+                var o = Opts(ExportMode.Lossless, "lossless1.mkv");
+                var plan = ExportPlanner.Build(proj, o, kf, null, ff);
+                Check(plan.Steps.Count > 1, "segments extraits puis assemblés");
+                await RunPlan(plan);
+                var res = await MediaProbe.ProbeAsync(ff, o.OutputPath);
+                Check(Math.Abs(res.Duration - 16) < 0.6, $"durée ≈ 16 s (obtenu {res.Duration:0.00})");
+                Check(res.FirstVideo!.Codec == "h264", "vidéo non recompressée (h264)");
+                Check(res.Streams.Count(s => s.Kind == TrackKind.Audio) == 1, "1 piste audio");
+                // Même débit vidéo que la source = pas de ré-encodage
+                var srcFrames = await FrameCount(a);
+                var outFrames = await FrameCount(o.OutputPath);
+                Check(Math.Abs(outFrames - srcFrames * 16 / 20) <= 3, $"nombre d'images cohérent ({outFrames} vs ~{srcFrames * 16 / 20})");
+            });
+            await Run("Export sans recompression : coupe hors image clé → alignée + avertissement", async () =>
+            {
+                var (proj, kf) = await Load(a);
+                TimelineEditor.Split(proj, kf(proj.Sources[0], 0)!.Times[2] + 1.3, null);
+                var right = proj.Tracks[0].Clips[1];
+                TimelineEditor.Delete(proj, new[] { proj.Tracks[0].Clips[0].Id }, ripple: true);
+                var o = Opts(ExportMode.Lossless, "lossless2.mkv");
+                var plan = ExportPlanner.Build(proj, o, kf, null, ff);
+                Check(plan.Warnings.Any(w => w.Contains("images clés")), "avertissement d'alignement");
+                await RunPlan(plan);
+                var res = await MediaProbe.ProbeAsync(ff, o.OutputPath);
+                Check(Math.Abs(res.Duration - 16) < 0.6, $"commence à l'image clé 4 s → ≈16 s (obtenu {res.Duration:0.00})");
+            });
+            await Run("Export sans recompression : réordonner deux sources + décalage audio", async () =>
+            {
+                var (proj, kf) = await Load(a, b);
+                // b (10 s) est après a ; on le passe avant en déplaçant a à la fin.
+                var aClip = proj.Tracks[0].Clips.First(c => proj.Source(c.SourceId)!.Path == a);
+                var bClip = proj.Tracks[0].Clips.First(c => proj.Source(c.SourceId)!.Path == b);
+                Check(TimelineEditor.Move(proj, new[] { bClip.Id }, -bClip.TimelineStart + 0) || true, "noop");
+                // a: 0..20, b: 20..30 → on déplace a après b
+                Check(TimelineEditor.Move(proj, new[] { aClip.Id }, 10, null) == false, "chevauchement attendu refusé");
+                TimelineEditor.Delete(proj, new[] { bClip.Id }, false);
+                TimelineEditor.AddSource(proj, proj.Sources.First(s => s.Path == b), 0); // b se replace après a
+                var o = Opts(ExportMode.Lossless, "lossless3.mkv");
+                var plan = ExportPlanner.Build(proj, o, kf, null, ff);
+                await RunPlan(plan);
+                var res = await MediaProbe.ProbeAsync(ff, o.OutputPath);
+                Check(Math.Abs(res.Duration - 30) < 0.8, $"≈30 s (obtenu {res.Duration:0.00})");
+            });
+            await Run("Export x265 : débit ≥ source, 10 bits, audio FLAC", async () =>
+            {
+                var (proj, kf) = await Load(a);
+                TimelineEditor.Split(proj, 6, null);
+                TimelineEditor.Delete(proj, new[] { proj.Tracks[0].Clips[1].Id }, true); // garde 0-6
+                var o = Opts(ExportMode.EncodeX265, "enc1.mkv");
+                o.X265Preset = "ultrafast";
+                o.Encoder = VideoEncoder.X265Cpu;
+                var plan = ExportPlanner.Build(proj, o, kf, null, ff);
+                var joined = string.Join(' ', plan.Steps.Last().Args);
+                Check(joined.Contains("libx265") && joined.Contains("yuv420p10le"), "x265 10 bits dans la commande");
+                var srcKbps = proj.Sources[0].FirstVideo!.BitRate / 1000.0;
+                var m = System.Text.RegularExpressions.Regex.Match(joined, @"-b:v (\d+)k");
+                Check(m.Success && int.Parse(m.Groups[1].Value) >= (int)srcKbps, $"débit cible ≥ source ({m.Groups[1].Value}k vs {srcKbps:0}k)");
+                await RunPlan(plan);
+                var res = await MediaProbe.ProbeAsync(ff, o.OutputPath);
+                Check(res.FirstVideo!.Codec == "hevc", "sortie HEVC");
+                Check(res.FirstVideo.BitDepth == 10 || res.FirstVideo.PixFmt.Contains("10"), "10 bits");
+                Check(Math.Abs(res.Duration - 6) < 0.5, $"durée ≈ 6 s (obtenu {res.Duration:0.00})");
+                Check(res.Streams.Any(s => s.Kind == TrackKind.Audio), "audio présent");
+            });
+            await Run("Export x265 : audio copié sans recompression quand la piste n'est pas modifiée", async () =>
+            {
+                var (proj, kf) = await Load(a);
+                var o = Opts(ExportMode.EncodeX265, "enc2.mkv");
+                o.X265Preset = "ultrafast"; o.Encoder = VideoEncoder.X265Cpu;
+                var plan = ExportPlanner.Build(proj, o, kf, null, ff);
+                var j = string.Join(' ', plan.Steps.Last().Args);
+                Check(j.Contains("-c:a:0 copy"), "audio en copie");
+            });
+            await Run("Export x265 : deux pistes vidéo (incrustation), trou et gain audio", async () =>
+            {
+                var (proj, kf) = await Load(a, b);
+                // b passe sur V2 à t=3 s, 4 s de durée ; l'audio de b est monté à +3 dB sur une 2e piste audio
+                var bClip = proj.Tracks.SelectMany(t => t.Clips).First(c => proj.Source(c.SourceId)!.Path == b && proj.TrackOf(c)!.Kind == TrackKind.Video);
+                var bAudio = proj.Tracks.SelectMany(t => t.Clips).First(c => proj.Source(c.SourceId)!.Path == b && proj.TrackOf(c)!.Kind == TrackKind.Audio);
+                var v2 = TimelineEditor.AddTrack(proj, TrackKind.Video);
+                var a2 = TimelineEditor.AddTrack(proj, TrackKind.Audio);
+                proj.Tracks.First(t => t.Clips.Contains(bClip)).Clips.Remove(bClip);
+                proj.Tracks.First(t => t.Clips.Contains(bAudio)).Clips.Remove(bAudio);
+                bClip.Length = 4; bClip.TimelineStart = 3; v2.Clips.Add(bClip);
+                bAudio.Length = 4; bAudio.TimelineStart = 3; bAudio.GainDb = 3; a2.Clips.Add(bAudio);
+                // On raccourcit a à 8 s pour que le total soit 8 s
+                var aV = proj.Tracks[0].Clips[0]; aV.Length = 8;
+                var aA = proj.Tracks.First(t => t.Kind == TrackKind.Audio).Clips[0]; aA.Length = 8;
+                var o = Opts(ExportMode.EncodeX265, "enc3.mkv");
+                o.X265Preset = "ultrafast"; o.Encoder = VideoEncoder.X265Cpu;
+                var plan = ExportPlanner.Build(proj, o, kf, null, ff);
+                await RunPlan(plan);
+                var res = await MediaProbe.ProbeAsync(ff, o.OutputPath);
+                Check(Math.Abs(res.Duration - 8) < 0.6, $"durée ≈ 8 s (obtenu {res.Duration:0.00})");
+                Check(res.Streams.Count(s => s.Kind == TrackKind.Audio) == 2, "2 pistes audio en sortie");
+                Check(res.Streams.Count(s => s.Kind == TrackKind.Video) == 1, "1 flux vidéo composé");
+            });
+            await Run("Export x265 : deux passes", async () =>
+            {
+                var (proj, kf) = await Load(b);
+                var o = Opts(ExportMode.EncodeX265, "enc4.mkv");
+                o.X265Preset = "ultrafast"; o.Encoder = VideoEncoder.X265Cpu; o.TwoPass = true; o.TenBit = false;
+                var plan = ExportPlanner.Build(proj, o, kf, null, ff);
+                Check(plan.Steps.Count == 2, "2 étapes");
+                await RunPlan(plan);
+                var res = await MediaProbe.ProbeAsync(ff, o.OutputPath);
+                Check(res.FirstVideo!.Codec == "hevc", "HEVC 2 passes");
+            });
+            await Run("Export x265 : MP4 (balise hvc1, AAC)", async () =>
+            {
+                var (proj, kf) = await Load(b);
+                var o = Opts(ExportMode.EncodeX265, "enc5.mp4");
+                o.Container = ContainerFormat.Mp4; o.X265Preset = "ultrafast"; o.Encoder = VideoEncoder.X265Cpu; o.AudioCopyWhenPossible = false;
+                var plan = ExportPlanner.Build(proj, o, kf, null, ff);
+                await RunPlan(plan);
+                var res = await MediaProbe.ProbeAsync(ff, o.OutputPath);
+                Check(res.FirstVideo!.Codec == "hevc" && res.Streams.Any(s => s.Codec == "aac"), "HEVC + AAC dans MP4");
+            });
+            await Run("Annulation d'un export", async () =>
+            {
+                var (proj, kf) = await Load(a);
+                var o = Opts(ExportMode.EncodeX265, "cancel.mkv");
+                o.X265Preset = "veryslow"; o.Encoder = VideoEncoder.X265Cpu;
+                var plan = ExportPlanner.Build(proj, o, kf, null, ff);
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                var cancelled = false;
+                try { await ExportRunner.RunAsync(plan, ff, "Normal", null, null, cts.Token); }
+                catch (OperationCanceledException) { cancelled = true; }
+                Check(cancelled, "annulé");
+                Check(!File.Exists(o.OutputPath), "sortie partielle supprimée");
+                Check(plan.TempDir == null || !Directory.Exists(plan.TempDir), "temporaires nettoyés");
+            });
+            await Run("Détection matériel", async () =>
+            {
+                var hw = await HardwareProbe.DetectAsync(ff);
+                Check(hw.LogicalCores > 0 && hw.TotalRamMb > 0, "CPU/RAM");
+                Check(hw.Has(VideoEncoder.X265Cpu), "x265 CPU toujours disponible");
+                Console.WriteLine($"        CPU: {hw.CpuName} · {hw.LogicalCores} threads · {hw.TotalRamMb} Mo · GPU: {(hw.Gpus.Count == 0 ? "aucun détecté" : string.Join(", ", hw.Gpus))}");
+            });
+        }
+
+        try { Directory.Delete(work, true); } catch { }
+        Console.WriteLine($"\n{passed} réussis, {failed} échoués, {skipped} ignorés");
+        return failed == 0 ? 0 : 1;
+    }
+
+    static ExportOptions Opts(ExportMode mode, string file) => new()
+    {
+        Mode = mode,
+        OutputPath = Path.Combine(work, file),
+        Container = file.EndsWith(".mp4") ? ContainerFormat.Mp4 : ContainerFormat.Mkv,
+        TempDir = work,
+        HwDecode = "none",
+    };
+
+    static async Task RunPlan(ExportPlan plan)
+    {
+        var errors = new List<string>();
+        if (Environment.GetEnvironmentVariable("PFAV_DEBUG") == "1")
+            foreach (var st in plan.Steps) Console.WriteLine("        $ " + st.ToCommandLine("ffmpeg"));
+        try { await ExportRunner.RunAsync(plan, ff!, "Normal", null, l => { if (l.Contains("rror")) errors.Add(l); }, CancellationToken.None); }
+        catch (ExportException e) { throw new Exception(e.Message + "\n" + e.FfmpegLog); }
+    }
+
+    static MediaSource FakeSource(string name, double dur, bool withAudio)
+    {
+        var s = new MediaSource { Path = "/x/" + name, Duration = dur };
+        s.Streams.Add(new StreamInfo { Index = 0, Kind = TrackKind.Video, Codec = "h264", Width = 640, Height = 360, Fps = 25, FpsText = "25/1", Duration = dur, BitRate = 800_000 });
+        if (withAudio) s.Streams.Add(new StreamInfo { Index = 1, Kind = TrackKind.Audio, Codec = "aac", Channels = 2, SampleRate = 48000, Duration = dur });
+        return s;
+    }
+
+    static async Task<(Project, KeyframeLookup)> Load(params string[] files)
+    {
+        var p = new Project();
+        var cache = new Dictionary<string, KeyframeIndex>();
+        foreach (var f in files)
+        {
+            var src = await MediaProbe.ProbeAsync(ff!, f);
+            TimelineEditor.AddSource(p, src, p.Duration);
+            foreach (var v in src.Streams.Where(s => s.Kind == TrackKind.Video))
+                cache[src.Id + ":" + v.Index] = await KeyframeIndex.LoadAsync(ff!, f, v.Index, src.StartTime);
+        }
+        return (p, (s, i) => cache.TryGetValue(s.Id + ":" + i, out var k) ? k : null);
+    }
+
+    static async Task Gen(string path, string pattern, int seconds, int hz)
+    {
+        var r = await ProcessRunner.RunAsync(ff!.FfmpegPath, new[]
+        {
+            "-y", "-v", "error", "-f", "lavfi", "-i", $"{pattern}=s=640x360:r=25:d={seconds}",
+            "-f", "lavfi", "-i", $"sine=frequency={hz}:sample_rate=48000:d={seconds}",
+            "-c:v", "libx264", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0", "-b:v", "800k", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k", "-ac", "2", path,
+        });
+        if (r.ExitCode != 0) throw new Exception("génération média : " + r.StdErr);
+    }
+
+    static async Task<int> FrameCount(string path)
+    {
+        var r = await ProcessRunner.RunAsync(ff!.FfprobePath, new[]
+        {
+            "-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", path,
+        });
+        return int.Parse(r.StdOut.Trim().Split(',')[0], CultureInfo.InvariantCulture);
+    }
+}

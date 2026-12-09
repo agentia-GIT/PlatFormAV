@@ -1,0 +1,666 @@
+using System.Globalization;
+using System.Text;
+using PlatFormAV.Core.Hardware;
+using PlatFormAV.Core.Media;
+using PlatFormAV.Core.Models;
+using PlatFormAV.Core.Settings;
+
+namespace PlatFormAV.Core.Export;
+
+public enum ExportMode { Lossless, EncodeX265 }
+
+public sealed class ExportOptions
+{
+    public string OutputPath { get; set; } = "";
+    public ExportMode Mode { get; set; } = ExportMode.Lossless;
+    public ContainerFormat Container { get; set; } = ContainerFormat.Mkv;
+    public VideoEncoder Encoder { get; set; } = VideoEncoder.Auto;
+    public RateMode RateMode { get; set; } = RateMode.MatchSource;
+    public double BitrateFactor { get; set; } = 1.05;
+    public int Crf { get; set; } = 16;
+    public string X265Preset { get; set; } = "medium";
+    public bool TenBit { get; set; } = true;
+    public bool TwoPass { get; set; }
+    public bool AudioCopyWhenPossible { get; set; } = true;
+    public string AudioCodec { get; set; } = "auto";
+    public int Threads { get; set; }
+    public string HwDecode { get; set; } = "auto";
+    public int HwDecodeMaxInputs { get; set; } = 6;
+    public int RcLookahead { get; set; }
+    public int ThreadQueueSize { get; set; } = 512;
+    public int MaxMuxingQueue { get; set; } = 1024;
+    public string TempDir { get; set; } = "";
+
+    public static ExportOptions From(AppSettings s) => new()
+    {
+        Container = s.Container,
+        Encoder = s.Encoder,
+        RateMode = s.RateMode,
+        BitrateFactor = s.BitrateFactor,
+        Crf = s.Crf,
+        X265Preset = s.X265Preset,
+        TenBit = s.TenBit,
+        TwoPass = s.TwoPass,
+        AudioCopyWhenPossible = s.AudioCopyWhenPossible,
+        AudioCodec = s.AudioCodec,
+        Threads = s.Threads,
+        HwDecode = s.HwDecode,
+        HwDecodeMaxInputs = s.HwDecodeMaxInputs,
+        RcLookahead = s.RcLookahead,
+        ThreadQueueSize = s.ThreadQueueSize,
+        MaxMuxingQueue = s.MaxMuxingQueue,
+        TempDir = s.TempDir,
+    };
+}
+
+public sealed class PlanStep
+{
+    public string Title { get; set; } = "";
+    public List<string> Args { get; } = new();
+    /// <summary>Durée de sortie attendue (s), pour la barre de progression.</summary>
+    public double Duration { get; set; }
+    public Dictionary<string, string> FilesToWrite { get; } = new();
+    public string? WorkDir { get; set; }
+
+    public string ToCommandLine(string ffmpeg)
+    {
+        static string Q(string a) => a.Length == 0 || a.Any(c => char.IsWhiteSpace(c) || "[]();&|'".Contains(c))
+            ? "\"" + a.Replace("\"", "\\\"") + "\"" : a;
+        return Q(ffmpeg) + " " + string.Join(' ', Args.Select(Q));
+    }
+}
+
+public sealed class ExportPlan
+{
+    public List<PlanStep> Steps { get; } = new();
+    public List<string> Warnings { get; } = new();
+    public string OutputPath { get; set; } = "";
+    public string? TempDir { get; set; }
+    public double TotalDuration { get; set; }
+    public string Summary { get; set; } = "";
+}
+
+public delegate KeyframeIndex? KeyframeLookup(MediaSource source, int streamIndex);
+
+public static class ExportPlanner
+{
+    private const double Eps = 1e-4;
+
+    private sealed record Seg(Clip Clip, MediaSource Src, double In, double Out, bool Aligned, double? InDts, double? OutDts)
+    {
+        public double Dur => Out - In;
+    }
+
+    /// <summary>Marge de recherche grossière avant la coupe : la recherche -ss d'ffmpeg en copie peut atterrir
+    /// bien avant la cible (index MKV clairsemé), on laisse donc la coupe précise au filtre de sortie.</summary>
+    private const double CoarseMargin = 10;
+
+    private static bool NeedsCut(Seg s) => s.In > 0.1 || s.Out < s.Src.Duration - 0.05;
+
+    /// <summary>
+    /// Étape d'extraction en copie de flux, précise à l'image clé près.
+    /// ffmpeg filtre le début et la fin d'une copie sur le dts des paquets : on cale donc -ss (sortie) et -t
+    /// sur les dts des images clés, après une recherche grossière en entrée (l'index MKV peut être clairsemé).
+    /// </summary>
+    private static PlanStep StageStep(Seg s, string title, string tmpFile)
+    {
+        var guard = s.Aligned ? 0.002 : 0;
+        var coarse = Math.Max(0, s.In - CoarseMargin);
+        var startKey = s.InDts ?? s.In;
+        var endKey = s.InDts.HasValue && !s.OutDts.HasValue ? s.Out + 5 : s.OutDts ?? s.Out;
+        var outSs = startKey - coarse - guard;
+        // Début de fichier : le dts de la première image clé est souvent négatif, un filtre -ss la supprimerait.
+        var baseSs = outSs > 0.001 && !(coarse == 0 && s.In <= 0.25) ? outSs : 0;
+        var limit = endKey - coarse - (s.OutDts.HasValue || (s.Aligned && !s.InDts.HasValue) ? guard : 0);
+        var t = Math.Max(0.01, limit - baseSs);
+
+        var step = new PlanStep { Title = title, Duration = s.Dur };
+        step.Args.AddRange(Head());
+        if (coarse > 0) step.Args.AddRange(new[] { "-ss", Fmt.Sec(coarse) });
+        step.Args.AddRange(new[] { "-i", s.Src.Path });
+        if (baseSs > 0) step.Args.AddRange(new[] { "-ss", Fmt.Sec(baseSs) });
+        step.Args.AddRange(new[]
+        {
+            "-t", Fmt.Sec(t), "-map", $"0:{s.Clip.StreamIndex}", "-c", "copy",
+            "-avoid_negative_ts", "make_zero", "-f", "matroska", tmpFile,
+        });
+        return step;
+    }
+
+    public static ExportPlan Build(Project project, ExportOptions o, KeyframeLookup keyframes, HardwareProfile? hw, FfTools? ff)
+    {
+        if (string.IsNullOrWhiteSpace(o.OutputPath)) throw new InvalidOperationException("Aucun fichier de sortie n'est défini.");
+        var tracks = project.Tracks.Where(t => !t.Muted && t.Clips.Count > 0).ToList();
+        if (tracks.Count == 0) throw new InvalidOperationException("La timeline est vide (ou toutes les pistes sont muettes).");
+        foreach (var c in tracks.SelectMany(t => t.Clips))
+            if (project.Source(c.SourceId) == null)
+                throw new InvalidOperationException($"Source introuvable pour le clip « {c.Name} ».");
+
+        var plan = new ExportPlan { OutputPath = o.OutputPath };
+        var baseTmp = string.IsNullOrWhiteSpace(o.TempDir) ? Path.GetTempPath() : o.TempDir;
+        plan.TempDir = Path.Combine(baseTmp, "pfav_" + Guid.NewGuid().ToString("N")[..8]);
+
+        if (o.Mode == ExportMode.Lossless) BuildLossless(project, tracks, o, keyframes, plan);
+        else BuildEncode(project, tracks, o, hw, ff, plan);
+        return plan;
+    }
+
+    // ───────────────────────── Sans recompression ─────────────────────────
+
+    private static void BuildLossless(Project project, List<Track> tracks, ExportOptions o, KeyframeLookup keyframes, ExportPlan plan)
+    {
+        // 1. Alignement des coupes sur les images clés (vidéo) ; l'audio lié suit exactement la vidéo.
+        var snapped = new Dictionary<string, (double In, double Out, double? InDts, double? OutDts)>();
+        foreach (var t in tracks.Where(t => t.Kind == TrackKind.Video))
+            foreach (var c in t.Clips)
+            {
+                var src = project.Source(c.SourceId)!;
+                var (i, e, inDts, outDts, note) = SnapToKeyframes(c, src, keyframes(src, c.StreamIndex));
+                snapped[c.Id] = (i, e, inDts, outDts);
+                if (note != null) plan.Warnings.Add(note);
+            }
+        (double In, double Out, double? InDts, double? OutDts, bool Aligned) Resolve(Clip c)
+        {
+            if (snapped.TryGetValue(c.Id, out var s)) return (s.In, s.Out, s.InDts, s.OutDts, true);
+            foreach (var t in tracks.Where(t => t.Kind == TrackKind.Video))
+                foreach (var v in t.Clips)
+                    if (v.SourceId == c.SourceId
+                        && Math.Abs(v.SourceIn - c.SourceIn) < 1e-6 && Math.Abs(v.Length - c.Length) < 1e-6
+                        && snapped.TryGetValue(v.Id, out var vs))
+                        return (vs.In, vs.Out, null, null, true);
+            return (c.SourceIn, c.SourceOut, null, null, false);
+        }
+
+        var inputs = new List<string>();
+        var maps = new List<string>();
+        var meta = new List<string>();
+        var inputCount = 0;
+        double totalDur = 0;
+        int vOut = 0, aOut = 0;
+
+        for (int ti = 0; ti < tracks.Count; ti++)
+        {
+            var t = tracks[ti];
+            var segs = t.Clips.OrderBy(c => c.TimelineStart).Select(c =>
+            {
+                var src = project.Source(c.SourceId)!;
+                var (i, e, id, od, al) = Resolve(c);
+                return new Seg(c, src, i, e, al, id, od);
+            }).Where(s => s.Dur > 0.001).ToList();
+            if (segs.Count == 0) continue;
+
+            var lead = t.Clips.Min(c => c.TimelineStart);
+            double gaps = 0;
+            var ordered = t.Clips.OrderBy(c => c.TimelineStart).ToList();
+            for (int k = 1; k < ordered.Count; k++) gaps += Math.Max(0, ordered[k].TimelineStart - ordered[k - 1].End);
+            if (gaps > 0.02)
+                plan.Warnings.Add($"Piste {t.Name} : {gaps:0.##} s de vide supprimé(s) (sans recompression, les pistes ne peuvent pas contenir de trous). Les éléments suivants sont décalés par rapport aux autres pistes.");
+
+            CheckHomogeneous(t, segs, plan);
+            CheckContainer(t, segs, o, plan);
+
+            var leadArgs = lead > Eps ? new[] { "-itsoffset", Fmt.Sec(lead) } : Array.Empty<string>();
+            var first = segs[0];
+            int inputIdx;
+            string mapSpec;
+
+            if (segs.Count == 1 && !NeedsCut(first))
+            {
+                inputs.AddRange(leadArgs);
+                inputs.AddRange(new[] { "-i", first.Src.Path });
+                inputIdx = inputCount++;
+                mapSpec = $"{inputIdx}:{first.Clip.StreamIndex}";
+            }
+            else
+            {
+                var list = new StringBuilder();
+                var staged = new List<string>();
+                for (int k = 0; k < segs.Count; k++)
+                {
+                    var tmpFile = Path.Combine(plan.TempDir!, $"t{ti}_s{k}.mkv");
+                    plan.Steps.Add(StageStep(segs[k], $"Extraction {t.Name} – segment {k + 1}/{segs.Count}", tmpFile));
+                    staged.Add(tmpFile);
+                    list.Append("file '").Append(tmpFile.Replace('\\', '/').Replace("'", "'\\''")).Append("'\n");
+                }
+                inputs.AddRange(leadArgs);
+                if (staged.Count == 1)
+                {
+                    inputs.AddRange(new[] { "-i", staged[0] });
+                    mapSpec = $"{inputCount}:0";
+                }
+                else
+                {
+                    var listPath = Path.Combine(plan.TempDir!, $"t{ti}.txt");
+                    plan.Steps[0].FilesToWrite[listPath] = list.ToString();
+                    inputs.AddRange(new[] { "-f", "concat", "-safe", "0", "-i", listPath });
+                    mapSpec = $"{inputCount}:0";
+                }
+                inputIdx = inputCount++;
+            }
+
+            maps.AddRange(new[] { "-map", mapSpec });
+            if (t.Kind == TrackKind.Video)
+            {
+                meta.AddRange(new[] { $"-metadata:s:v:{vOut}", $"title={t.Name}" });
+                vOut++;
+            }
+            else
+            {
+                meta.AddRange(new[] { $"-metadata:s:a:{aOut}", $"title={t.Name}" });
+                var lang = t.Language.Length == 3 ? t.Language : first.Src.Stream(first.Clip.StreamIndex)?.Language ?? "";
+                if (lang.Length == 3) meta.AddRange(new[] { $"-metadata:s:a:{aOut}", $"language={lang}" });
+                aOut++;
+            }
+            totalDur = Math.Max(totalDur, lead + segs.Sum(s => s.Dur));
+        }
+
+        var final = new PlanStep { Title = "Assemblage (copie des flux, sans recompression)", Duration = totalDur };
+        final.Args.AddRange(Head());
+        final.Args.AddRange(inputs);
+        final.Args.AddRange(maps);
+        final.Args.AddRange(new[] { "-map_metadata", "-1", "-map_chapters", "-1", "-c", "copy" });
+        final.Args.AddRange(meta);
+        if (o.Container == ContainerFormat.Mp4) final.Args.AddRange(new[] { "-movflags", "+faststart" });
+        final.Args.Add(o.OutputPath);
+        plan.Steps.Add(final);
+        plan.TotalDuration = totalDur;
+        plan.Summary = $"Sans recompression · {vOut} piste(s) vidéo, {aOut} piste(s) audio · {Fmt.Timecode(totalDur)}";
+    }
+
+    /// <summary>
+    /// Règle unique pour toutes les coupes : chaque borne recule sur l'image clé précédente.
+    /// Deux clips contigus dans la source restent donc contigus (aucune image dupliquée ou perdue).
+    /// </summary>
+    private static (double In, double Out, double? InDts, double? OutDts, string? Note) SnapToKeyframes(Clip c, MediaSource src, KeyframeIndex? ki)
+    {
+        if (ki == null || ki.Times.Length == 0)
+            return (c.SourceIn, c.SourceOut, null, null, $"Images clés introuvables pour « {src.FileName} » : coupes non alignées (le début peut présenter des artefacts).");
+
+        var i = ki.PrevAtOrBefore(c.SourceIn);
+        var atEnd = c.SourceOut >= src.Duration - 0.01;
+        var e = atEnd ? c.SourceOut : ki.PrevAtOrBefore(c.SourceOut);
+        string? note = null;
+        if (!atEnd && e <= i + 0.01)
+        {
+            var n = ki.NextAfter(i);
+            if (n.HasValue) { e = n.Value; atEnd = false; }
+            else { e = c.SourceOut; atEnd = true; }
+            note = $"Clip « {c.Name} » plus court qu'un GOP : il est étendu jusqu'à l'image clé suivante ({Fmt.Timecode(e)}).";
+        }
+        else if (Math.Abs(i - c.SourceIn) > 0.02 || (!atEnd && Math.Abs(e - c.SourceOut) > 0.02))
+            note = $"Coupe de « {c.Name} » alignée sur les images clés : {Fmt.Timecode(c.SourceIn)}→{Fmt.Timecode(c.SourceOut)} devient {Fmt.Timecode(i)}→{Fmt.Timecode(e)}.";
+        return (i, e, ki.DtsOf(i), atEnd ? null : ki.DtsOf(e), note);
+    }
+
+    private static void CheckHomogeneous(Track t, List<Seg> segs, ExportPlan plan)
+    {
+        var sig = segs.Select(s =>
+        {
+            var st = s.Src.Stream(s.Clip.StreamIndex);
+            return st == null ? "?" : st.Kind == TrackKind.Video
+                ? $"{st.Codec}/{st.Width}x{st.Height}/{st.PixFmt}"
+                : $"{st.Codec}/{st.SampleRate}/{st.Channels}";
+        }).Distinct().ToList();
+        if (sig.Count > 1)
+            plan.Warnings.Add($"Piste {t.Name} : les segments n'ont pas tous les mêmes paramètres ({string.Join(" ; ", sig)}). L'assemblage sans recompression risque d'être illisible : préférez l'export x265.");
+    }
+
+    private static readonly string[] Mp4Unfriendly = { "truehd", "dts", "vorbis", "hdmv_pgs_subtitle" };
+
+    private static void CheckContainer(Track t, List<Seg> segs, ExportOptions o, ExportPlan plan)
+    {
+        if (o.Container != ContainerFormat.Mp4) return;
+        foreach (var s in segs.Select(s => s.Src.Stream(s.Clip.StreamIndex)).Where(s => s != null).Distinct())
+            if (Mp4Unfriendly.Contains(s!.Codec) || s.Codec.StartsWith("pcm_"))
+            {
+                plan.Warnings.Add($"Piste {t.Name} : le codec {s.Codec.ToUpperInvariant()} n'est pas fiable dans un MP4. Choisissez MKV.");
+                break;
+            }
+    }
+
+    // ───────────────────────── Encodage x265 ─────────────────────────
+
+    private static void BuildEncode(Project project, List<Track> tracks, ExportOptions o, HardwareProfile? hw, FfTools? ff, ExportPlan plan)
+    {
+        var vTracks = tracks.Where(t => t.Kind == TrackKind.Video).ToList();
+        var aTracks = tracks.Where(t => t.Kind == TrackKind.Audio).ToList();
+        var vClips = vTracks.SelectMany(t => t.Clips).ToList();
+        var total = tracks.SelectMany(t => t.Clips).Max(c => c.End);
+        plan.TotalDuration = total;
+
+        var inputArgs = new List<string>();
+        var inputCount = 0;
+        var useHw = !string.Equals(o.HwDecode, "none", StringComparison.OrdinalIgnoreCase) && o.HwDecode.Length > 0;
+        if (useHw && vClips.Count > o.HwDecodeMaxInputs)
+        {
+            useHw = false;
+            plan.Warnings.Add($"Décodage matériel désactivé : {vClips.Count} clips vidéo ouvriraient autant de sessions de décodage (limite réglée à {o.HwDecodeMaxInputs}).");
+        }
+
+        int AddClipInput(Clip c, MediaSource src, bool video, double? itsOffset = null)
+        {
+            if (video && useHw) inputArgs.AddRange(new[] { "-hwaccel", o.HwDecode });
+            inputArgs.AddRange(new[] { "-ss", Fmt.Sec(c.SourceIn), "-t", Fmt.Sec(c.Length) });
+            if (itsOffset is > Eps) inputArgs.AddRange(new[] { "-itsoffset", Fmt.Sec(itsOffset.Value) });
+            if (o.ThreadQueueSize > 0) inputArgs.AddRange(new[] { "-thread_queue_size", o.ThreadQueueSize.ToString(CultureInfo.InvariantCulture) });
+            inputArgs.AddRange(new[] { "-i", src.Path });
+            return inputCount++;
+        }
+
+        var graph = new List<string>();
+        string? videoLabel = null;
+        StreamInfo? refVideo = null;
+        int W = 0, H = 0;
+        string fpsText = "25";
+
+        // ── Vidéo ──
+        if (vClips.Count > 0)
+        {
+            foreach (var c in vClips)
+            {
+                var st = project.Source(c.SourceId)!.Stream(c.StreamIndex);
+                if (st == null) continue;
+                if (refVideo == null || (long)st.Width * st.Height > (long)refVideo.Width * refVideo.Height) refVideo = st;
+            }
+            refVideo ??= new StreamInfo { Width = 1920, Height = 1080, FpsText = "25/1", Fps = 25 };
+            W = refVideo.Width / 2 * 2;
+            H = refVideo.Height / 2 * 2;
+            fpsText = refVideo.FpsText.Length > 0 ? refVideo.FpsText : "25";
+            var pixFilter = o.TenBit || refVideo.IsHdr ? "yuv420p10le" : "yuv420p";
+            var overlayFmt = pixFilter == "yuv420p10le" ? "yuv420p10" : "yuv420";
+
+            string ClipChain(Clip c, int inIdx, string outLabel, double? shiftTo)
+            {
+                var sb = new StringBuilder();
+                sb.Append($"[{inIdx}:{c.StreamIndex}]setpts=PTS-STARTPTS,fps={fpsText},")
+                  .Append($"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,")
+                  .Append($"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,format={pixFilter}");
+                if (shiftTo.HasValue) sb.Append($",setpts=PTS+{Fmt.Sec(shiftTo.Value)}/TB");
+                sb.Append($"[{outLabel}]");
+                return sb.ToString();
+            }
+
+            string GapChain(double dur, string label) =>
+                $"color=c=black:s={W}x{H}:r={fpsText}:d={Fmt.Sec(dur)},format={pixFilter},setsar=1[{label}]";
+
+            // Piste du bas : concat avec des « trous » noirs ; pistes supérieures : incrustation clip par clip.
+            var bottom = vTracks[0];
+            var labels = new List<string>();
+            double cursor = 0;
+            int n = 0;
+            foreach (var c in bottom.Clips.OrderBy(c => c.TimelineStart))
+            {
+                if (c.TimelineStart > cursor + Eps) { var gl = $"g{n++}"; graph.Add(GapChain(c.TimelineStart - cursor, gl)); labels.Add(gl); }
+                var idx = AddClipInput(c, project.Source(c.SourceId)!, true);
+                var cl = $"b{n++}";
+                graph.Add(ClipChain(c, idx, cl, null));
+                labels.Add(cl);
+                cursor = c.End;
+            }
+            if (total > cursor + Eps) { var gl = $"g{n++}"; graph.Add(GapChain(total - cursor, gl)); labels.Add(gl); }
+            graph.Add(string.Concat(labels.Select(l => $"[{l}]")) + $"concat=n={labels.Count}:v=1:a=0[vbase]");
+
+            var current = "vbase";
+            int ov = 0;
+            foreach (var t in vTracks.Skip(1))
+                foreach (var c in t.Clips.OrderBy(c => c.TimelineStart))
+                {
+                    var idx = AddClipInput(c, project.Source(c.SourceId)!, true);
+                    var cl = $"o{ov}";
+                    graph.Add(ClipChain(c, idx, cl, c.TimelineStart));
+                    var next = $"vo{ov}";
+                    graph.Add($"[{current}][{cl}]overlay=eof_action=pass:format={overlayFmt}:enable='between(t,{Fmt.Sec(c.TimelineStart)},{Fmt.Sec(c.End)})'[{next}]");
+                    current = next;
+                    ov++;
+                }
+            videoLabel = current;
+        }
+
+        // ── Audio ──
+        var audioMaps = new List<string>();
+        var audioCodecArgs = new List<string>();
+        var audioMeta = new List<string>();
+        int aOut = 0;
+        foreach (var t in aTracks)
+        {
+            var clips = t.Clips.OrderBy(c => c.TimelineStart).ToList();
+            var firstSrc = project.Source(clips[0].SourceId)!;
+            var firstSt = firstSrc.Stream(clips[0].StreamIndex);
+            var ch = firstSt?.Channels > 0 ? firstSt.Channels : 2;
+            var sr = firstSt?.SampleRate > 0 ? firstSt.SampleRate : 48000;
+
+            audioMeta.AddRange(new[] { $"-metadata:s:a:{aOut}", $"title={t.Name}" });
+            var lang = t.Language.Length == 3 ? t.Language : firstSt?.Language ?? "";
+            if (lang.Length == 3) audioMeta.AddRange(new[] { $"-metadata:s:a:{aOut}", $"language={lang}" });
+
+            var canCopy = o.AudioCopyWhenPossible && clips.Count == 1 && Math.Abs(clips[0].GainDb) < 0.001
+                          && firstSt != null && !(o.Container == ContainerFormat.Mp4 && (Mp4Unfriendly.Contains(firstSt.Codec) || firstSt.Codec.StartsWith("pcm_")));
+            if (canCopy)
+            {
+                var cs = new Seg(clips[0], firstSrc, clips[0].SourceIn, clips[0].SourceOut, false, null, null);
+                int idx;
+                int map;
+                if (NeedsCut(cs))
+                {
+                    var tmpFile = Path.Combine(plan.TempDir!, $"audio_{aOut}.mkv");
+                    plan.Steps.Add(StageStep(cs, $"Extraction audio {t.Name} (copie sans recompression)", tmpFile));
+                    if (clips[0].TimelineStart > Eps) inputArgs.AddRange(new[] { "-itsoffset", Fmt.Sec(clips[0].TimelineStart) });
+                    inputArgs.AddRange(new[] { "-i", tmpFile });
+                    idx = inputCount++;
+                    map = 0;
+                }
+                else
+                {
+                    if (clips[0].TimelineStart > Eps) inputArgs.AddRange(new[] { "-itsoffset", Fmt.Sec(clips[0].TimelineStart) });
+                    inputArgs.AddRange(new[] { "-i", firstSrc.Path });
+                    idx = inputCount++;
+                    map = clips[0].StreamIndex;
+                }
+                audioMaps.AddRange(new[] { "-map", $"{idx}:{map}" });
+                audioCodecArgs.AddRange(new[] { $"-c:a:{aOut}", "copy" });
+                aOut++;
+                continue;
+            }
+
+            var layout = LayoutFor(firstSt?.ChannelLayout ?? "", ch);
+            var labels = new List<string>();
+            double cursor = 0;
+            int n = 0;
+            foreach (var c in clips)
+            {
+                if (c.TimelineStart > cursor + Eps)
+                {
+                    var gl = $"ag{aOut}_{n++}";
+                    graph.Add($"anullsrc=r={sr}:cl={layout}:d={Fmt.Sec(c.TimelineStart - cursor)}[{gl}]");
+                    labels.Add(gl);
+                }
+                var idx = AddClipInput(c, project.Source(c.SourceId)!, false);
+                var cl = $"ac{aOut}_{n++}";
+                var vol = Math.Abs(c.GainDb) > 0.001 ? $",volume={c.GainDb.ToString("0.###", CultureInfo.InvariantCulture)}dB" : "";
+                graph.Add($"[{idx}:{c.StreamIndex}]asetpts=PTS-STARTPTS,aformat=sample_rates={sr}:channel_layouts={layout}{vol}[{cl}]");
+                labels.Add(cl);
+                cursor = c.End;
+            }
+            var outLabel = $"aout{aOut}";
+            graph.Add(string.Concat(labels.Select(l => $"[{l}]")) + $"concat=n={labels.Count}:v=0:a=1[{outLabel}]");
+            audioMaps.AddRange(new[] { "-map", $"[{outLabel}]" });
+            audioCodecArgs.AddRange(AudioEncoderArgs(o, aOut, ch));
+            aOut++;
+        }
+
+        if (videoLabel == null && aOut == 0) throw new InvalidOperationException("Rien à exporter.");
+
+        // ── Encodeur vidéo ──
+        var enc = ResolveEncoder(o, hw, plan);
+        double? targetKbps = null;
+        var rateMode = o.RateMode;
+        if (videoLabel != null && rateMode == RateMode.MatchSource)
+        {
+            var srcBr = vClips.Select(c => project.Source(c.SourceId)!.Stream(c.StreamIndex)?.BitRate ?? 0).DefaultIfEmpty(0).Max();
+            if (srcBr > 0) targetKbps = Math.Max(300, srcBr / 1000.0 * Math.Max(1.0, o.BitrateFactor));
+            else
+            {
+                rateMode = RateMode.Crf;
+                plan.Warnings.Add($"Débit de la source inconnu : passage en qualité constante (CRF {o.Crf}) pour rester au moins au niveau de la source.");
+            }
+        }
+
+        var tenBit = o.TenBit || (refVideo?.IsHdr ?? false);
+        if (tenBit && hw != null && !hw.HasTenBit(enc))
+        {
+            tenBit = false;
+            plan.Warnings.Add($"L'encodeur {enc} ne gère pas le 10 bits sur cette machine : encodage en 8 bits.");
+        }
+        if (refVideo?.IsHdr == true)
+            plan.Warnings.Add("Source HDR : les couleurs (BT.2020/PQ) sont conservées, mais les métadonnées statiques (MaxCLL, mastering display) ne sont pas recopiées.");
+
+        string FilterOpt(string graphText, PlanStep step)
+        {
+            if (graphText.Length <= 20000) { step.Args.AddRange(new[] { "-filter_complex", graphText }); return ""; }
+            var path = Path.Combine(plan.TempDir!, "graph.txt");
+            step.FilesToWrite[path] = graphText;
+            step.Args.AddRange(new[] { ff?.MajorVersion >= 7 ? "-/filter_complex" : "-filter_complex_script", path });
+            return path;
+        }
+
+        var graphText = string.Join(";\n", graph);
+        var passLog = "pfav_pass";
+
+        List<string> VideoArgs(int pass) =>
+            videoLabel == null ? new List<string>()
+            : VideoEncoderArgs(o, enc, rateMode, targetKbps, tenBit, refVideo, hw, pass, passLog, o.Container == ContainerFormat.Mp4);
+
+        if (videoLabel != null && o.TwoPass && enc == VideoEncoder.X265Cpu && rateMode == RateMode.MatchSource)
+        {
+            var p1 = new PlanStep { Title = "Encodage x265 – passe 1/2 (analyse)", Duration = total, WorkDir = plan.TempDir };
+            p1.Args.AddRange(Head());
+            p1.Args.AddRange(inputArgs);
+            FilterOpt(graphText, p1);
+            p1.Args.AddRange(new[] { "-map", $"[{videoLabel}]" });
+            p1.Args.AddRange(VideoArgs(1));
+            p1.Args.AddRange(new[] { "-an", "-f", "null", "-" });
+            plan.Steps.Add(p1);
+        }
+        else if (videoLabel != null && o.TwoPass)
+            plan.Warnings.Add("Deux passes : seulement disponible avec x265 (CPU) en mode « débit de la source ». Encodage en une passe.");
+
+        var fin = new PlanStep
+        {
+            Title = videoLabel != null ? (o.TwoPass && enc == VideoEncoder.X265Cpu && rateMode == RateMode.MatchSource ? "Encodage x265 – passe 2/2" : "Encodage HEVC") : "Encodage audio",
+            Duration = total,
+            WorkDir = plan.TempDir,
+        };
+        fin.Args.AddRange(Head());
+        fin.Args.AddRange(inputArgs);
+        if (graph.Count > 0) FilterOpt(graphText, fin);
+        if (videoLabel != null)
+        {
+            fin.Args.AddRange(new[] { "-map", $"[{videoLabel}]" });
+            fin.Args.AddRange(VideoArgs(o.TwoPass && enc == VideoEncoder.X265Cpu && rateMode == RateMode.MatchSource ? 2 : 0));
+        }
+        fin.Args.AddRange(audioMaps);
+        fin.Args.AddRange(audioCodecArgs);
+        fin.Args.AddRange(new[] { "-map_metadata", "-1", "-map_chapters", "-1" });
+        fin.Args.AddRange(audioMeta);
+        if (o.MaxMuxingQueue > 0) fin.Args.AddRange(new[] { "-max_muxing_queue_size", o.MaxMuxingQueue.ToString(CultureInfo.InvariantCulture) });
+        if (o.Threads > 0) fin.Args.AddRange(new[] { "-threads", o.Threads.ToString(CultureInfo.InvariantCulture) });
+        if (o.Container == ContainerFormat.Mp4) fin.Args.AddRange(new[] { "-movflags", "+faststart" });
+        fin.Args.Add(o.OutputPath);
+        plan.Steps.Add(fin);
+
+        var kbpsTxt = targetKbps.HasValue ? $"{targetKbps:0} kb/s" : $"CRF {o.Crf}";
+        plan.Summary = $"Encodage {(videoLabel != null ? $"{enc} · {W}x{H} · {(tenBit ? "10" : "8")} bits · {kbpsTxt}" : "audio")} · {Fmt.Timecode(total)}";
+    }
+
+    private static VideoEncoder ResolveEncoder(ExportOptions o, HardwareProfile? hw, ExportPlan plan)
+    {
+        var e = o.Encoder;
+        if (e == VideoEncoder.Auto) e = hw?.BestGpuEncoder() is { } g && o.X265Preset is "veryfast" or "faster" or "fast" ? g : VideoEncoder.X265Cpu;
+        if (hw != null && e != VideoEncoder.X265Cpu && !hw.Has(e))
+        {
+            plan.Warnings.Add($"L'encodeur matériel {e} n'est pas disponible sur cette machine : repli sur x265 (CPU).");
+            e = VideoEncoder.X265Cpu;
+        }
+        return e;
+    }
+
+    private static List<string> VideoEncoderArgs(ExportOptions o, VideoEncoder enc, RateMode rate, double? kbps, bool tenBit,
+        StreamInfo? src, HardwareProfile? hw, int pass, string passLog, bool mp4)
+    {
+        var a = new List<string>();
+        var k = kbps.HasValue ? ((long)Math.Round(kbps.Value)).ToString(CultureInfo.InvariantCulture) + "k" : "";
+        var kMax = kbps.HasValue ? ((long)Math.Round(kbps.Value * 1.5)).ToString(CultureInfo.InvariantCulture) + "k" : "";
+        var kBuf = kbps.HasValue ? ((long)Math.Round(kbps.Value * 2)).ToString(CultureInfo.InvariantCulture) + "k" : "";
+        var crf = o.Crf.ToString(CultureInfo.InvariantCulture);
+
+        switch (enc)
+        {
+            case VideoEncoder.Nvenc:
+            {
+                var turing = hw?.PrimaryGpu?.IsNvidiaTuringOrNewer ?? false;
+                a.AddRange(new[] { "-c:v", "hevc_nvenc", "-preset", "p7", "-tune", "hq", "-profile:v", tenBit ? "main10" : "main",
+                    "-pix_fmt", tenBit ? "p010le" : "yuv420p" });
+                if (rate == RateMode.MatchSource && kbps.HasValue) a.AddRange(new[] { "-rc", "vbr", "-b:v", k, "-maxrate", kMax, "-bufsize", kBuf });
+                else a.AddRange(new[] { "-rc", "vbr", "-cq", crf, "-b:v", "0" });
+                a.AddRange(new[] { "-multipass", "fullres", "-spatial-aq", "1" });
+                if (turing) a.AddRange(new[] { "-temporal-aq", "1" });
+                if (o.RcLookahead > 0) a.AddRange(new[] { "-rc-lookahead", Math.Min(o.RcLookahead, 32).ToString(CultureInfo.InvariantCulture) });
+                break;
+            }
+            case VideoEncoder.Amf:
+                a.AddRange(new[] { "-c:v", "hevc_amf", "-quality", "quality", "-pix_fmt", tenBit ? "p010le" : "nv12" });
+                if (rate == RateMode.MatchSource && kbps.HasValue) a.AddRange(new[] { "-rc", "vbr_peak", "-b:v", k, "-maxrate", kMax });
+                else a.AddRange(new[] { "-rc", "cqp", "-qp_i", crf, "-qp_p", (o.Crf + 2).ToString(CultureInfo.InvariantCulture) });
+                break;
+            case VideoEncoder.Qsv:
+                a.AddRange(new[] { "-c:v", "hevc_qsv", "-preset", "veryslow", "-pix_fmt", tenBit ? "p010le" : "nv12" });
+                if (tenBit) a.AddRange(new[] { "-profile:v", "main10" });
+                if (rate == RateMode.MatchSource && kbps.HasValue) a.AddRange(new[] { "-b:v", k, "-maxrate", kMax });
+                else a.AddRange(new[] { "-global_quality", crf });
+                break;
+            default:
+            {
+                a.AddRange(new[] { "-c:v", "libx265", "-preset", o.X265Preset, "-pix_fmt", tenBit ? "yuv420p10le" : "yuv420p" });
+                if (rate == RateMode.MatchSource && kbps.HasValue) a.AddRange(new[] { "-b:v", k });
+                else a.AddRange(new[] { "-crf", crf });
+                var xp = new List<string> { "log-level=error" };
+                if (o.RcLookahead > 0) xp.Add($"rc-lookahead={o.RcLookahead}");
+                if (pass == 1) { xp.Add("pass=1"); xp.Add($"stats={passLog}"); }
+                if (pass == 2) { xp.Add("pass=2"); xp.Add($"stats={passLog}"); }
+                a.AddRange(new[] { "-x265-params", string.Join(':', xp) });
+                break;
+            }
+        }
+
+        if (src != null)
+        {
+            if (src.ColorSpace.Length > 0 && src.ColorSpace != "unknown") a.AddRange(new[] { "-colorspace", src.ColorSpace });
+            if (src.ColorPrimaries.Length > 0 && src.ColorPrimaries != "unknown") a.AddRange(new[] { "-color_primaries", src.ColorPrimaries });
+            if (src.ColorTransfer.Length > 0 && src.ColorTransfer != "unknown") a.AddRange(new[] { "-color_trc", src.ColorTransfer });
+        }
+        if (mp4) a.AddRange(new[] { "-tag:v", "hvc1" });
+        return a;
+    }
+
+    private static IEnumerable<string> AudioEncoderArgs(ExportOptions o, int idx, int channels)
+    {
+        var codec = o.AudioCodec.ToLowerInvariant();
+        if (codec == "auto") codec = o.Container == ContainerFormat.Mkv ? "flac" : "aac";
+        var i = idx.ToString(CultureInfo.InvariantCulture);
+        switch (codec)
+        {
+            case "ac3": return new[] { $"-c:a:{i}", "ac3", $"-b:a:{i}", channels > 2 ? "640k" : "448k" };
+            case "eac3": return new[] { $"-c:a:{i}", "eac3", $"-b:a:{i}", channels > 2 ? "768k" : "384k" };
+            case "aac": return new[] { $"-c:a:{i}", "aac", $"-b:a:{i}", channels > 2 ? "512k" : "320k" };
+            default: return new[] { $"-c:a:{i}", "flac", $"-compression_level:a:{i}", "8" };
+        }
+    }
+
+    private static string LayoutFor(string layout, int channels)
+    {
+        if (!string.IsNullOrWhiteSpace(layout) && !layout.Contains("unknown", StringComparison.OrdinalIgnoreCase)) return layout;
+        return channels switch { 1 => "mono", 2 => "stereo", 3 => "3.0", 4 => "quad", 5 => "5.0", 6 => "5.1", 7 => "6.1", 8 => "7.1", _ => "stereo" };
+    }
+
+    private static string[] Head() => new[] { "-y", "-hide_banner", "-nostats", "-progress", "pipe:1" };
+}
