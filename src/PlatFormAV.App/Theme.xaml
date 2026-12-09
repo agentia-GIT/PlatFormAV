@@ -444,7 +444,7 @@
             <Setter.Value>
                 <ControlTemplate TargetType="ScrollBar">
                     <Grid x:Name="Root" Background="Transparent">
-                        <Track x:Name="PART_Track" IsDirectionReversed="{TemplateBinding IsDirectionReversed}">
+                        <Track x:Name="PART_Track">
                             <Track.DecreaseRepeatButton>
                                 <RepeatButton Command="ScrollBar.PageLeftCommand" Opacity="0" Focusable="False"/>
                             </Track.DecreaseRepeatButton>
