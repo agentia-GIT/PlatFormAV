@@ -294,9 +294,10 @@ public sealed class UndoStack
         _redo.Clear();
         if (_undo.Count > Max)
         {
-            var keep = _undo.Reverse().Skip(_undo.Count - Max).Reverse().ToArray();
+            // _undo énumère du plus récent au plus ancien : on garde les Max plus récents.
+            var keep = Enumerable.Reverse(_undo.Take(Max).ToArray()).ToArray();
             _undo.Clear();
-            foreach (var s in keep.Reverse()) _undo.Push(s);
+            foreach (var s in keep) _undo.Push(s);
         }
     }
 
