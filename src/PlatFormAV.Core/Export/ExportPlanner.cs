@@ -294,17 +294,31 @@ public static class ExportPlanner
         return (i, e, ki.DtsOf(i), atEnd ? null : ki.DtsOf(e), note);
     }
 
+    private static string Signature(StreamInfo? st) =>
+        st == null ? "?" : st.Kind == TrackKind.Video
+            ? $"{st.Codec.ToUpperInvariant()} {st.Width}x{st.Height} {st.PixFmt} {st.Fps.ToString("0.###", CultureInfo.InvariantCulture)} fps"
+            : $"{st.Codec.ToUpperInvariant()} {st.SampleRate} Hz {st.Channels} ch";
+
     private static void CheckHomogeneous(Track t, List<Seg> segs, ExportPlan plan)
     {
-        var sig = segs.Select(s =>
-        {
-            var st = s.Src.Stream(s.Clip.StreamIndex);
-            return st == null ? "?" : st.Kind == TrackKind.Video
-                ? $"{st.Codec}/{st.Width}x{st.Height}/{st.PixFmt}"
-                : $"{st.Codec}/{st.SampleRate}/{st.Channels}";
-        }).Distinct().ToList();
+        var sig = segs.Select(s => Signature(s.Src.Stream(s.Clip.StreamIndex))).Distinct().ToList();
         if (sig.Count > 1)
             plan.Warnings.Add($"Piste {t.Name} : les segments n'ont pas tous les mêmes paramètres ({string.Join(" ; ", sig)}). L'assemblage sans recompression risque d'être illisible : préférez l'export x265.");
+    }
+
+    /// <summary>
+    /// Pistes dont les clips n'ont pas le même format (codec, taille, format de pixel, cadence / fréquence, canaux).
+    /// Une copie de flux ne peut pas les enchaîner proprement : la recompression est alors nécessaire.
+    /// </summary>
+    public static List<string> FormatMismatches(Project project)
+    {
+        var res = new List<string>();
+        foreach (var t in project.Tracks)
+        {
+            var sig = t.Clips.Select(c => Signature(project.Source(c.SourceId)?.Stream(c.StreamIndex))).Distinct().ToList();
+            if (sig.Count > 1) res.Add($"{t.Name} : {string.Join("  ≠  ", sig)}");
+        }
+        return res;
     }
 
     private static readonly string[] Mp4Unfriendly = { "truehd", "dts", "vorbis", "hdmv_pgs_subtitle" };
@@ -344,7 +358,7 @@ public static class ExportPlanner
             if (video && useHw) inputArgs.AddRange(new[] { "-hwaccel", o.HwDecode });
             inputArgs.AddRange(new[] { "-ss", Fmt.Sec(c.SourceIn), "-t", Fmt.Sec(c.Length) });
             if (itsOffset is > Eps) inputArgs.AddRange(new[] { "-itsoffset", Fmt.Sec(itsOffset.Value) });
-            if (o.ThreadQueueSize > 0) inputArgs.AddRange(new[] { "-thread_queue_size", o.ThreadQueueSize.ToString(CultureInfo.InvariantCulture) });
+            // -thread_queue_size est refusé en entrée par FFmpeg ≥ 7 (option de muxeur) : seul -max_muxing_queue_size est utilisé.
             inputArgs.AddRange(new[] { "-i", src.Path });
             return inputCount++;
         }

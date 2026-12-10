@@ -58,6 +58,21 @@ public sealed class MediaSource
 
     public static string NewId() => Guid.NewGuid().ToString("N")[..10];
 
+    /// <summary>Résumé des flux pour le panneau médias : une ligne vidéo, une ligne audio.</summary>
+    [JsonIgnore]
+    public string InfoLines
+    {
+        get
+        {
+            var v = Streams.Where(s => s.Kind == TrackKind.Video).Select(s => s.Summary).ToList();
+            var a = Streams.Where(s => s.Kind == TrackKind.Audio).Select(s => s.Summary).ToList();
+            var lines = new List<string>();
+            if (v.Count > 0) lines.Add("Vidéo : " + string.Join(" · ", v));
+            if (a.Count > 0) lines.Add("Audio : " + string.Join(" · ", a));
+            return string.Join("\n", lines);
+        }
+    }
+
     [JsonIgnore] public string FileName => System.IO.Path.GetFileName(Path);
     /// <summary>Vrai si le fichier a été déplacé ou supprimé.</summary>
     [JsonIgnore] public bool Missing => !System.IO.File.Exists(Path);

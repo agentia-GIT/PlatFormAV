@@ -153,8 +153,25 @@ internal static class Program
             Check(v2t.Clips.Contains(vclip) && Math.Abs(vclip.TimelineStart - 2) < 1e-9, "clip vidéo passé sur V2");
             Check(p4.Tracks.First(t => t.Kind == TrackKind.Audio).Clips[0].TimelineStart == 2, "audio lié suit horizontalement, reste sur sa piste");
 
+            // Suppression de pistes : V1/A1 protégées, renumérotation
+            var v3t = TimelineEditor.AddTrack(p4, TrackKind.Video);
+            Check(!TimelineEditor.CanRemoveTrack(p4, p4.Tracks.First(t => t.Kind == TrackKind.Video)), "V1 protégée");
+            Check(!TimelineEditor.CanRemoveTrack(p4, p4.Tracks.First(t => t.Kind == TrackKind.Audio)), "A1 protégée");
+            Check(TimelineEditor.RemoveTrack(p4, v2t) == 1 && v3t.Name == "V2" && p4.Tracks.Count(t => t.Kind == TrackKind.Video) == 2, "suppression V2 + renumérotation");
+            Check(TimelineEditor.RemoveTrack(p4, p4.Tracks[0]) == -1, "suppression de V1 refusée");
+
+            // Formats différents sur une même piste
+            var p5 = new Project();
+            TimelineEditor.AddSource(p5, FakeSource("a.mkv", 10, true), 0);
+            Check(ExportPlanner.FormatMismatches(p5).Count == 0, "formats identiques : aucun écart");
+            var other = FakeSource("b.mkv", 10, true);
+            other.Streams[0].Width = 1920; other.Streams[0].Height = 1080;
+            TimelineEditor.AddSource(p5, other, 10);
+            Check(ExportPlanner.FormatMismatches(p5).Count == 1, "résolutions différentes détectées");
+            Check(p5.Sources[0].InfoLines.Contains("Vidéo :") && p5.Sources[0].InfoLines.Contains("Audio :"), "infos médias");
+
             // Suppression d'une source
-            Check(TimelineEditor.RemoveSource(p4, p4.Sources[0].Id) == 2 && p4.Sources.Count == 0, "suppression source + clips");
+            Check(TimelineEditor.RemoveSource(p4, p4.Sources[0].Id) == 1 && p4.Sources.Count == 0, "suppression source + clips");
             await Task.CompletedTask;
         });
 

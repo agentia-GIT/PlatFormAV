@@ -80,6 +80,7 @@
                                 <StackPanel>
                                     <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                                     <TextBlock Text="{Binding Path}" Foreground="{StaticResource Muted}" FontSize="10" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                                    <TextBlock Text="{Binding InfoLines}" Foreground="#9AA3B8" FontSize="10.5" TextWrapping="Wrap" Margin="0,3,0,0"/>
                                     <TextBlock Text="⚠ Fichier introuvable — clic droit › Rechercher" Foreground="#FFB454" FontSize="10.5" Margin="0,3,0,0" Visibility="Collapsed" x:Name="MissingText"/>
                                 </StackPanel>
                                 <DataTemplate.Triggers>

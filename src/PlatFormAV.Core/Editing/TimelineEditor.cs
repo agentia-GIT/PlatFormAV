@@ -23,6 +23,21 @@ public static class TimelineEditor
         return track;
     }
 
+    /// <summary>La première piste de chaque type (V1, A1) est protégée.</summary>
+    public static bool CanRemoveTrack(Project p, Track t) =>
+        p.Tracks.Contains(t) && p.Tracks.First(x => x.Kind == t.Kind) != t;
+
+    /// <summary>Supprime une piste et ses clips, puis renumérote les pistes du même type. Retourne le nombre de clips supprimés (-1 si refusé).</summary>
+    public static int RemoveTrack(Project p, Track t)
+    {
+        if (!CanRemoveTrack(p, t)) return -1;
+        var n = t.Clips.Count;
+        p.Tracks.Remove(t);
+        var i = 1;
+        foreach (var x in p.Tracks.Where(x => x.Kind == t.Kind)) x.Name = (t.Kind == TrackKind.Video ? "V" : "A") + i++;
+        return n;
+    }
+
     public static Track NthTrack(Project p, TrackKind kind, int n)
     {
         while (p.Tracks.Count(t => t.Kind == kind) <= n) AddTrack(p, kind);

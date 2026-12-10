@@ -194,6 +194,19 @@ public partial class ExportWindow : Window
         if (string.IsNullOrWhiteSpace(o.OutputPath)) { Log("✖ Choisissez un fichier de sortie."); return; }
         if (File.Exists(o.OutputPath) &&
             MessageBox.Show(this, "Le fichier existe déjà. Le remplacer ?", "Exporter", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        if (o.Mode == ExportMode.Lossless)
+        {
+            var mm = ExportPlanner.FormatMismatches(AppState.Project);
+            if (mm.Count > 0)
+            {
+                var r = MessageBox.Show(this,
+                    "Formats différents sur une même piste :\n\n" + string.Join("\n", mm) +
+                    "\n\nSans recompression, le passage d'une vidéo à l'autre sera altéré.\nExporter en x265 à la place ?",
+                    "Formats différents", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
+                if (r == MessageBoxResult.Cancel) return;
+                if (r == MessageBoxResult.Yes) { _encode.IsChecked = true; o = BuildOptions(); }
+            }
+        }
         if (AppState.Project.Sources.Any(s => !File.Exists(s.Path)))
         {
             Log("✖ Certaines sources sont introuvables : " + string.Join(", ", AppState.Project.Sources.Where(s => !File.Exists(s.Path)).Select(s => s.FileName)));

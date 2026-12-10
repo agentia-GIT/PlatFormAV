@@ -30,6 +30,8 @@ public sealed class TimelineControl : FrameworkElement
     public event Action? EditBegin;
     public event Action? EditCommitted;
     public event Action? ViewChanged;
+    /// <summary>Clic sur la croix d'une piste supprimable (autre que V1/A1).</summary>
+    public event Action<Track>? TrackRemoveRequested;
 
     private enum Drag { None, Scrub, Move, TrimStart, TrimEnd }
     private Drag _drag;
@@ -211,6 +213,12 @@ public sealed class TimelineControl : FrameworkElement
             var mute = MuteRect(r);
             dc.DrawRoundedRectangle(r.Track.Muted ? MuteOnBrush : ChipBrush, null, mute, 7, 7);
             dc.DrawText(Txt("M", 11, TextBrush), new Point(mute.X + 6, mute.Y + 3));
+            if (CanRemove(r.Track))
+            {
+                var del = DelRect(r);
+                dc.DrawRoundedRectangle(ChipBrush, null, del, 7, 7);
+                dc.DrawText(Txt("✕", 10, MutedBrush), new Point(del.X + 6, del.Y + 2));
+            }
         }
         dc.DrawRectangle(HeaderBrush, null, new Rect(0, 0, HeaderW, RulerH));
         dc.DrawText(Txt(Fmt.Timecode(Playhead, CurrentFps()), 12, AccentBrush), new Point(10, 6));
@@ -220,6 +228,8 @@ public sealed class TimelineControl : FrameworkElement
         Project.Sources.SelectMany(s => s.Streams).Where(s => s.Kind == TrackKind.Video).Select(s => s.Fps).FirstOrDefault(f => f > 0) is { } f and > 0 ? f : 25;
 
     private static Rect MuteRect(Row r) => new(HeaderW - 34, r.Y + 6, 22, 20);
+    private static Rect DelRect(Row r) => new(HeaderW - 34, r.Y + r.H - 24, 22, 18);
+    private bool CanRemove(Track t) => TimelineEditor.CanRemoveTrack(Project, t);
 
     private void DrawRulerAndGrid(DrawingContext dc, double w, double h)
     {
@@ -335,6 +345,12 @@ public sealed class TimelineControl : FrameworkElement
         if (p.X < HeaderW)
         {
             foreach (var r in Rows())
+            {
+                if (CanRemove(r.Track) && DelRect(r).Contains(p))
+                {
+                    TrackRemoveRequested?.Invoke(r.Track);
+                    return;
+                }
                 if (MuteRect(r).Contains(p))
                 {
                     EditBegin?.Invoke();
@@ -343,6 +359,7 @@ public sealed class TimelineControl : FrameworkElement
                     InvalidateVisual();
                     return;
                 }
+            }
             return;
         }
 

@@ -7,6 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 using PlatFormAV.Core.Editing;
+using PlatFormAV.Core.Export;
 using PlatFormAV.Core.Hardware;
 using PlatFormAV.Core.Media;
 using PlatFormAV.Core.Models;
@@ -55,6 +56,7 @@ public partial class MainWindow : Window
         Timeline.Keyframes = (s, i) => AppState.TryKeyframes(s, i);
         Timeline.EditBegin += () => AppState.Undo.Capture(Project);
         Timeline.EditCommitted += () => { MarkDirty(); AfterEdit(); };
+        Timeline.TrackRemoveRequested += OnTrackRemove;
         Timeline.PlayheadMoved += _ => { UpdateTime(); SchedulePreview(); };
         Timeline.SelectionChanged += () => { UpdateStatus(); SyncStageSelection(); };
         Stage.Project = Project;
@@ -283,6 +285,44 @@ public partial class MainWindow : Window
         SchedulePreview();
         UndoBtn.IsEnabled = AppState.Undo.CanUndo;
         RedoBtn.IsEnabled = AppState.Undo.CanRedo;
+        Dispatcher.BeginInvoke(new Action(ProposeRecompressionIfNeeded), System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    private string _mismatchAsked = "";
+
+    /// <summary>Formats différents sur une même piste : la copie des flux ne peut pas les enchaîner, on propose la recompression.</summary>
+    private void ProposeRecompressionIfNeeded()
+    {
+        var mm = ExportPlanner.FormatMismatches(Project);
+        var key = string.Join("|", mm);
+        if (mm.Count == 0 || Project.Recompress) { if (mm.Count == 0) _mismatchAsked = ""; return; }
+        if (key == _mismatchAsked) return;
+        _mismatchAsked = key;
+        var r = MessageBox.Show(this,
+            "Les sources d'une même piste n'ont pas le même format :\n\n" + string.Join("\n", mm) +
+            "\n\nSans recompression, le passage d'une vidéo à l'autre sera altéré (image corrompue, perte de son).\n" +
+            "Activer le mode recompression (export x265, formats harmonisés) ?",
+            "Formats différents", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+        if (r != MessageBoxResult.Yes) return;
+        Project.Recompress = true;
+        MarkDirty();
+        AfterEdit();
+        SetStatus("Mode recompression activé : les sources seront harmonisées à l'export.");
+    }
+
+    private void OnTrackRemove(Track t)
+    {
+        if (!TimelineEditor.CanRemoveTrack(Project, t)) return;
+        if (t.Clips.Count > 0 &&
+            MessageBox.Show(this, $"Supprimer la piste {t.Name} et ses {t.Clips.Count} clip(s) ?", "Supprimer la piste",
+                MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        AppState.Undo.Capture(Project);
+        var name = t.Name;
+        TimelineEditor.RemoveTrack(Project, t);
+        Timeline.SelectOnly(Array.Empty<string>());
+        MarkDirty();
+        AfterEdit();
+        SetStatus($"Piste {name} supprimée (Ctrl+Z pour annuler).");
     }
 
     private void OnUndo(object sender, RoutedEventArgs e)
