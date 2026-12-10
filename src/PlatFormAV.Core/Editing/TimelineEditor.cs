@@ -153,7 +153,9 @@ public static class TimelineEditor
 
     /// <summary>
     /// Déplace des clips (et leurs clips liés). Retourne false si le déplacement créerait un chevauchement.
-    /// <paramref name="targetTrack"/> n'est utilisable que pour un clip isolé, vers une piste du même type.
+    /// <paramref name="targetTrack"/> : piste d'arrivée du clip du même type que cette piste (un clip vidéo lié à
+    /// son audio peut ainsi passer sur une autre piste vidéo, son audio restant en place). Ignoré s'il y a
+    /// plusieurs clips de ce type dans le déplacement.
     /// </summary>
     public static bool Move(Project p, IEnumerable<string> ids, double delta, Track? targetTrack = null)
     {
@@ -164,12 +166,17 @@ public static class TimelineEditor
         var minStart = moving.Min(c => c.TimelineStart);
         if (minStart + delta < 0) delta = -minStart;
 
-        if (targetTrack != null && (moving.Count != 1 || p.TrackOf(moving[0])!.Kind != targetTrack.Kind))
-            targetTrack = null;
+        Clip? retarget = null;
+        if (targetTrack != null)
+        {
+            var same = moving.Where(c => p.TrackOf(c)!.Kind == targetTrack.Kind).ToList();
+            if (same.Count == 1 && p.TrackOf(same[0]) != targetTrack) retarget = same[0];
+            else targetTrack = null;
+        }
 
         foreach (var c in moving)
         {
-            var dest = targetTrack ?? p.TrackOf(c)!;
+            var dest = c == retarget ? targetTrack! : p.TrackOf(c)!;
             var ns = c.TimelineStart + delta;
             var ne = ns + c.Length;
             foreach (var o in dest.Clips)
@@ -183,14 +190,23 @@ public static class TimelineEditor
         {
             var from = p.TrackOf(c)!;
             c.TimelineStart += delta;
-            if (targetTrack != null && targetTrack != from)
+            if (c == retarget)
             {
                 from.Clips.Remove(c);
-                targetTrack.Clips.Add(c);
+                targetTrack!.Clips.Add(c);
             }
         }
         foreach (var t in p.Tracks) t.Sort();
         return true;
+    }
+
+    /// <summary>Retire une source du projet et tous les clips qui en dépendent. Retourne le nombre de clips supprimés.</summary>
+    public static int RemoveSource(Project p, string sourceId)
+    {
+        var n = 0;
+        foreach (var t in p.Tracks) n += t.Clips.RemoveAll(c => c.SourceId == sourceId);
+        p.Sources.RemoveAll(s => s.Id == sourceId);
+        return n;
     }
 
     /// <summary>Rogne un bord du clip (et de ses clips liés) ; la valeur est ramenée dans les limites valides.</summary>

@@ -19,7 +19,10 @@ public sealed class TimelineControl : FrameworkElement
     public double Playhead { get; private set; }
     public HashSet<string> Selection { get; } = new();
     public bool SnapEdges { get; set; } = true;
-    public bool SnapKeyframes { get; set; } = true;
+    public bool SnapKeyframes { get; set; }
+    /// <summary>Cadence de l'image (pour caler les positions sur la grille des images).</summary>
+    public double Fps { get; set; } = 25;
+    private double? _guide;
     public Func<MediaSource, int, KeyframeIndex?>? Keyframes { get; set; }
 
     public event Action<double>? PlayheadMoved;
@@ -144,6 +147,7 @@ public sealed class TimelineControl : FrameworkElement
     private static readonly Pen KeyPen = FrozenPen(Color.FromArgb(170, 255, 214, 102), 1);
     private static readonly Pen SelPen = FrozenPen(Color.FromRgb(0x35, 0xE0, 0xC8), 2);
     private static readonly Pen LinkPen = new(new SolidColorBrush(Color.FromRgb(0x8B, 0x7B, 0xFF)), 1) { DashStyle = DashStyles.Dash };
+    private static readonly Pen GuidePen = FrozenPen(Color.FromRgb(0xFF, 0xB4, 0x54), 1.5);
     private static readonly Pen EdgePen = FrozenPen(Color.FromRgb(0x4A, 0x52, 0x66), 1);
 
     private static LinearGradientBrush Grad(Color top, Color bottom) =>
@@ -174,6 +178,11 @@ public sealed class TimelineControl : FrameworkElement
         for (var i = 0; i < rows.Count; i++) dc.DrawRectangle(i % 2 == 0 ? RowBrush : RowAltBrush, null, new Rect(HeaderW, rows[i].Y, w, rows[i].H));
         DrawRulerAndGrid(dc, w, h);
         foreach (var r in rows) DrawClips(dc, r, w);
+        if (_guide is { } gt)
+        {
+            var gx = TimeToX(gt);
+            if (gx >= HeaderW && gx <= w) dc.DrawLine(GuidePen, new Point(gx, RulerH), new Point(gx, h));
+        }
         // Tête de lecture
         var px = TimeToX(Playhead);
         if (px >= HeaderW && px <= w)
@@ -373,7 +382,7 @@ public sealed class TimelineControl : FrameworkElement
             return;
         }
 
-        var thr = 8 / Zoom;
+        var thr = 10 / Zoom;
         switch (_drag)
         {
             case Drag.Scrub:
@@ -386,28 +395,39 @@ public sealed class TimelineControl : FrameworkElement
                 if (primary == null) return;
                 var ids = Selection.ToList();
                 var desired = XToTime(p.X) - _dragStartTime;
+                var s0 = primary.TimelineStart - _applied + desired;   // début visé du clip saisi
+                double? guide = null;
                 if (SnapEdges)
                 {
                     var pts = TimelineEditor.SnapPoints(Project, ids, Playhead);
-                    var s0 = primary.TimelineStart - _applied + desired;
                     var cand1 = TimelineEditor.Snap(s0, pts, thr);
                     var cand2 = TimelineEditor.Snap(s0 + primary.Length, pts, thr) - primary.Length;
-                    var best = Math.Abs(cand1 - s0) <= Math.Abs(cand2 - s0) ? cand1 : cand2;
-                    if (Math.Abs(best - s0) <= thr) desired += best - s0;
-                }
-                Track? target = null;
-                if (ids.Count == 1)
-                {
-                    var linked = Project.AllClips.Count(x => x.GroupId == primary.GroupId);
-                    if (linked == 1)
+                    var d1 = Math.Abs(cand1 - s0);
+                    var d2 = Math.Abs(cand2 - s0);
+                    if (Math.Min(d1, d2) <= thr)
                     {
-                        var row = Rows().FirstOrDefault(r => p.Y >= r.Y && p.Y <= r.Y + r.H);
-                        if (row != null && row.Track != Project.TrackOf(primary) && row.Track.Kind == Project.TrackOf(primary)!.Kind)
-                            target = row.Track;
+                        var best = d1 <= d2 ? cand1 : cand2;
+                        guide = d1 <= d2 ? cand1 : cand2 + primary.Length;
+                        desired += best - s0;
+                        s0 = best;
                     }
                 }
+                if (guide == null && Fps > 0)
+                {
+                    // Sans aimant : position calée sur la grille des images.
+                    var q = Math.Round(s0 * Fps) / Fps;
+                    desired += q - s0;
+                }
+                _guide = guide;
+
+                // Changement de piste : la piste de même type sous la souris.
+                Track? target = null;
+                var cur = Project.TrackOf(primary);
+                var row = Rows().FirstOrDefault(r => p.Y >= r.Y && p.Y <= r.Y + r.H);
+                if (row != null && cur != null && row.Track != cur && row.Track.Kind == cur.Kind) target = row.Track;
+
                 var step = desired - _applied;
-                if (Math.Abs(step) < 1e-9 && target == null) return;
+                if (Math.Abs(step) < 1e-9 && target == null) { InvalidateVisual(); return; }
                 BeginMutation();
                 if (TimelineEditor.Move(Project, ids, step, target))
                 {
@@ -424,12 +444,16 @@ public sealed class TimelineControl : FrameworkElement
                 var clip = Project.FindClip(_dragClipId ?? "");
                 if (clip == null) return;
                 var t = Math.Max(0, XToTime(p.X));
+                var snapped = false;
+                _guide = null;
                 if (SnapEdges)
                 {
                     var pts = TimelineEditor.SnapPoints(Project, new[] { clip.Id }, Playhead);
-                    t = TimelineEditor.Snap(t, pts, thr);
+                    var st = TimelineEditor.Snap(t, pts, thr);
+                    snapped = Math.Abs(st - t) <= thr && pts.Any(x => Math.Abs(x - st) < 1e-9);
+                    if (snapped) { t = st; _guide = st; }
                 }
-                if (SnapKeyframes && Project.TrackOf(clip)?.Kind == TrackKind.Video && Keyframes != null)
+                if (!snapped && SnapKeyframes && Project.TrackOf(clip)?.Kind == TrackKind.Video && Keyframes != null)
                 {
                     var src = Project.Source(clip.SourceId);
                     var ki = src == null ? null : Keyframes(src, clip.StreamIndex);
@@ -437,9 +461,10 @@ public sealed class TimelineControl : FrameworkElement
                     {
                         var srcT = clip.SourceIn + (t - clip.TimelineStart);
                         var k = ki.Nearest(srcT);
-                        if (Math.Abs(k - srcT) <= 12 / Zoom) t = clip.TimelineStart + (k - clip.SourceIn);
+                        if (Math.Abs(k - srcT) <= 12 / Zoom) { t = clip.TimelineStart + (k - clip.SourceIn); _guide = t; snapped = true; }
                     }
                 }
+                if (!snapped && Fps > 0) t = Math.Round(t * Fps) / Fps;
                 BeginMutation();
                 if (TimelineEditor.Trim(Project, clip.Id, _drag == Drag.TrimStart ? TrimEdge.Start : TrimEdge.End, t))
                 {
@@ -466,7 +491,9 @@ public sealed class TimelineControl : FrameworkElement
             var mutated = _mutated;
             _drag = Drag.None;
             _mutated = false;
+            _guide = null;
             ReleaseMouseCapture();
+            InvalidateVisual();
             if (mutated) EditCommitted?.Invoke();
         }
     }

@@ -143,6 +143,18 @@ internal static class Program
             TimelineEditor.Trim(p3, c0.Id, TrimEdge.End, 100);
             Check(Math.Abs(c0.SourceOut - 10) < 1e-9, "rognage fin borné à la source");
             Check(TimelineEditor.Trim(p3, c0.Id, TrimEdge.End, 6) && Math.Abs(c0.Length - 4) < 1e-9, "rognage fin vers l'intérieur");
+
+            // Déplacement d'un clip vidéo lié à son audio vers une autre piste vidéo
+            var p4 = new Project();
+            TimelineEditor.AddSource(p4, FakeSource("a.mkv", 10, true), 0);
+            var v2t = TimelineEditor.AddTrack(p4, TrackKind.Video);
+            var vclip = p4.Tracks.First(t => t.Kind == TrackKind.Video && t != v2t).Clips[0];
+            Check(TimelineEditor.Move(p4, new[] { vclip.Id }, 2, v2t), "déplacement vers V2");
+            Check(v2t.Clips.Contains(vclip) && Math.Abs(vclip.TimelineStart - 2) < 1e-9, "clip vidéo passé sur V2");
+            Check(p4.Tracks.First(t => t.Kind == TrackKind.Audio).Clips[0].TimelineStart == 2, "audio lié suit horizontalement, reste sur sa piste");
+
+            // Suppression d'une source
+            Check(TimelineEditor.RemoveSource(p4, p4.Sources[0].Id) == 2 && p4.Sources.Count == 0, "suppression source + clips");
             await Task.CompletedTask;
         });
 
@@ -277,6 +289,34 @@ internal static class Program
                 Check(Math.Abs(res.Duration - 8) < 0.6, $"durée ≈ 8 s (obtenu {res.Duration:0.00})");
                 Check(res.Streams.Count(s => s.Kind == TrackKind.Audio) == 2, "2 pistes audio en sortie");
                 Check(res.Streams.Count(s => s.Kind == TrackKind.Video) == 1, "1 flux vidéo composé");
+            });
+            await Run("Export x265 : clips redimensionnés et déplacés (V1 réduite, V2 en incrustation)", async () =>
+            {
+                var (proj, kf) = await Load(a, b);
+                var bClip = proj.Tracks.SelectMany(t => t.Clips).First(c => proj.Source(c.SourceId)!.Path == b && proj.TrackOf(c)!.Kind == TrackKind.Video);
+                var v2 = TimelineEditor.AddTrack(proj, TrackKind.Video);
+                proj.Tracks.First(t => t.Clips.Contains(bClip)).Clips.Remove(bClip);
+                bClip.Length = 4; bClip.TimelineStart = 2; bClip.Scale = 0.4; bClip.PosX = 0.8; bClip.PosY = 0.2; v2.Clips.Add(bClip);
+                var aV = proj.Tracks[0].Clips[0]; aV.Length = 6; aV.Scale = 0.8; aV.PosX = 0.45;
+                foreach (var at in proj.Tracks.Where(t => t.Kind == TrackKind.Audio))
+                {
+                    at.Clips.RemoveAll(c => proj.Source(c.SourceId)!.Path == b);
+                    foreach (var ac in at.Clips) ac.Length = Math.Min(ac.Length, 6);
+                }
+                var o = Opts(ExportMode.EncodeX265, "enc_tr.mkv");
+                o.X265Preset = "ultrafast"; o.Encoder = VideoEncoder.X265Cpu;
+                var plan = ExportPlanner.Build(proj, o, kf, null, ff);
+                await RunPlan(plan);
+                var res = await MediaProbe.ProbeAsync(ff, o.OutputPath);
+                Check(Math.Abs(res.Duration - 6) < 0.6, $"durée ≈ 6 s (obtenu {res.Duration:0.00})");
+                Check(res.FirstVideo != null && res.FirstVideo.Width == proj.Sources[0].FirstVideo!.Width / 2 * 2, "taille de l'image conservée");
+            });
+            await Run("Export sans recompression : avertissement si placement modifié", async () =>
+            {
+                var (proj, kf) = await Load(a);
+                proj.Tracks[0].Clips[0].Scale = 0.5;
+                var plan = ExportPlanner.Build(proj, Opts(ExportMode.Lossless, "ll_tr.mkv"), kf, null, ff);
+                Check(plan.Warnings.Any(w => w.Contains("ignorées")), "avertissement");
             });
             await Run("Export x265 : deux passes", async () =>
             {

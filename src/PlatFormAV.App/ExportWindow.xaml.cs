@@ -52,6 +52,8 @@ public partial class ExportWindow : Window
         _audioCopy.IsChecked = s.AudioCopyWhenPossible;
         Select(_audioCodec, s.AudioCodec);
 
+        _encode.IsChecked = AppState.Project.Recompress;
+        _lossless.IsChecked = !AppState.Project.Recompress;
         Form.Children.Add(_lossless);
         Form.Children.Add(_encode);
         Form.Children.Add(_hint);

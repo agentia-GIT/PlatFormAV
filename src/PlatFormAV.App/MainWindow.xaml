@@ -64,13 +64,29 @@
             <Border Grid.Column="0" Style="{StaticResource Card}" Padding="12">
                 <DockPanel>
                     <TextBlock DockPanel.Dock="Top" Text="MÉDIAS" Style="{StaticResource SectionTitle}"/>
-                    <ListBox x:Name="BinList" MouseDoubleClick="OnBinDoubleClick" HorizontalContentAlignment="Stretch">
+                    <ListBox x:Name="BinList" MouseDoubleClick="OnBinDoubleClick" HorizontalContentAlignment="Stretch"
+                             PreviewMouseRightButtonDown="OnBinRightClick" ToolTip="Double-clic : ajouter à la timeline · clic droit : rechercher / supprimer · Suppr : retirer du projet">
+                        <ListBox.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="Ajouter à la timeline" Click="OnBinAdd"/>
+                                <MenuItem Header="Rechercher le fichier…" Click="OnBinRelink"/>
+                                <MenuItem Header="Rechercher dans un dossier…" Click="OnBinRelinkFolder"/>
+                                <Separator/>
+                                <MenuItem Header="Supprimer du projet" Click="OnBinRemove"/>
+                            </ContextMenu>
+                        </ListBox.ContextMenu>
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <StackPanel>
                                     <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                                     <TextBlock Text="{Binding Path}" Foreground="{StaticResource Muted}" FontSize="10" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                                    <TextBlock Text="⚠ Fichier introuvable — clic droit › Rechercher" Foreground="#FFB454" FontSize="10.5" Margin="0,3,0,0" Visibility="Collapsed" x:Name="MissingText"/>
                                 </StackPanel>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding Missing}" Value="True">
+                                        <Setter TargetName="MissingText" Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
@@ -86,7 +102,7 @@
                     </Grid.RowDefinitions>
                     <Border Background="{StaticResource StageGradient}" CornerRadius="14,14,0,0">
                         <Grid>
-                            <Image x:Name="PreviewImage" Stretch="Uniform"/>
+                            <local:PreviewStage x:Name="Stage"/>
                             <Border x:Name="PreviewDrop" Margin="22" CornerRadius="18" BorderThickness="2" BorderBrush="{StaticResource Border2}"
                                     IsHitTestVisible="False">
                                 <TextBlock x:Name="PreviewHint" Text="Glissez des fichiers ici ou cliquez sur « Importer… »" Foreground="{StaticResource Muted}"
@@ -97,6 +113,8 @@
                     <Border Grid.Row="1" BorderBrush="{StaticResource Border}" BorderThickness="0,1,0,0" Padding="14,9">
                         <DockPanel>
                             <TextBlock DockPanel.Dock="Right" x:Name="TimeText" VerticalAlignment="Center" FontFamily="Cascadia Mono, Consolas" FontSize="19" Foreground="White"/>
+                            <ToggleButton DockPanel.Dock="Left" x:Name="RecompressBtn" Style="{StaticResource ToggleBtn}" Content="Recompression" VerticalAlignment="Center"
+                                          ToolTip="Mode recompression (x265) : composez les pistes vidéo dans le retour écran. Déplacez le clip sélectionné à la souris, redimensionnez-le par les coins ou la molette, double-clic pour recentrer." Click="OnRecompressToggle"/>
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                                 <Button Style="{StaticResource TransportBtn}" Content="⏮" FontSize="15" ToolTip="Image clé précédente (Ctrl+←)" Click="OnPrevKey"/>
                                 <Button Style="{StaticResource TransportBtn}" Content="◀" ToolTip="Image précédente (←)" Click="OnPrevFrame"/>

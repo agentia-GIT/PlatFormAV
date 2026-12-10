@@ -59,6 +59,8 @@ public sealed class MediaSource
     public static string NewId() => Guid.NewGuid().ToString("N")[..10];
 
     [JsonIgnore] public string FileName => System.IO.Path.GetFileName(Path);
+    /// <summary>Vrai si le fichier a été déplacé ou supprimé.</summary>
+    [JsonIgnore] public bool Missing => !System.IO.File.Exists(Path);
     public StreamInfo? Stream(int index) => Streams.FirstOrDefault(s => s.Index == index);
     public StreamInfo? FirstVideo => Streams.FirstOrDefault(s => s.Kind == TrackKind.Video);
 }
@@ -78,6 +80,17 @@ public sealed class Clip
     public double Length { get; set; }
     public double GainDb { get; set; }
     public string Name { get; set; } = "";
+
+    // Placement dans l'image finale (clips vidéo, appliqué à l'export avec recompression).
+    /// <summary>Centre du clip, en fraction de la largeur de l'image (0,5 = centré).</summary>
+    public double PosX { get; set; } = 0.5;
+    /// <summary>Centre du clip, en fraction de la hauteur de l'image (0,5 = centré).</summary>
+    public double PosY { get; set; } = 0.5;
+    /// <summary>Taille relative : 1 = la vidéo remplit l'image (rapport d'aspect conservé).</summary>
+    public double Scale { get; set; } = 1.0;
+
+    [JsonIgnore]
+    public bool HasTransform => Math.Abs(PosX - 0.5) > 1e-4 || Math.Abs(PosY - 0.5) > 1e-4 || Math.Abs(Scale - 1.0) > 1e-4;
 
     [JsonIgnore] public double End => TimelineStart + Length;
     [JsonIgnore] public double SourceOut => SourceIn + Length;
@@ -101,6 +114,8 @@ public sealed class Project
 {
     public int FormatVersion { get; set; } = 1;
     public string Name { get; set; } = "Sans titre";
+    /// <summary>Mode de travail : vrai = export avec recompression (x265), qui autorise la composition et le redimensionnement des pistes vidéo.</summary>
+    public bool Recompress { get; set; }
     public List<MediaSource> Sources { get; set; } = new();
     public List<Track> Tracks { get; set; } = new();
 
@@ -126,6 +141,7 @@ public sealed class Project
     public void CopyFrom(Project other)
     {
         Name = other.Name;
+        Recompress = other.Recompress;
         Sources = other.Sources;
         Tracks = other.Tracks;
     }

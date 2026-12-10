@@ -149,6 +149,8 @@ public static class ExportPlanner
 
     private static void BuildLossless(Project project, List<Track> tracks, ExportOptions o, KeyframeLookup keyframes, ExportPlan plan)
     {
+        if (tracks.Where(t => t.Kind == TrackKind.Video).SelectMany(t => t.Clips).Any(c => c.HasTransform))
+            plan.Warnings.Add("Position et taille des clips vidéo ignorées : elles ne s'appliquent qu'avec recompression (export x265).");
         // 1. Alignement des coupes sur les images clés (vidéo) ; l'audio lié suit exactement la vidéo.
         var snapped = new Dictionary<string, (double In, double Out, double? InDts, double? OutDts)>();
         foreach (var t in tracks.Where(t => t.Kind == TrackKind.Video))
@@ -369,12 +371,35 @@ public static class ExportPlanner
             var pixFilter = o.TenBit || refVideo.IsHdr ? "yuv420p10le" : "yuv420p";
             var overlayFmt = pixFilter == "yuv420p10le" ? "yuv420p10" : "yuv420";
 
-            string ClipChain(Clip c, int inIdx, string outLabel, double? shiftTo)
+            // Taille et position d'un clip dont l'utilisateur a modifié le placement (échelle 1 = remplit l'image).
+            (int w, int h, int x, int y) Place(Clip c)
+            {
+                var st = project.Source(c.SourceId)!.Stream(c.StreamIndex);
+                double sw = st?.Width > 0 ? st.Width : W, sh = st?.Height > 0 ? st.Height : H;
+                var fit = Math.Min((double)W / sw, (double)H / sh) * Math.Max(0.02, c.Scale);
+                var w = Math.Max(2, (int)Math.Round(sw * fit / 2) * 2);
+                var h = Math.Max(2, (int)Math.Round(sh * fit / 2) * 2);
+                var x = (int)Math.Round(c.PosX * W - w / 2.0);
+                var y = (int)Math.Round(c.PosY * H - h / 2.0);
+                return (w, h, x, y);
+            }
+
+            // Clip à pleine image (placement par défaut) ou clip redimensionné/déplacé (image réduite + position).
+            string ClipChain(Clip c, int inIdx, string outLabel, double? shiftTo, bool overlayOnly = false)
             {
                 var sb = new StringBuilder();
-                sb.Append($"[{inIdx}:{c.StreamIndex}]setpts=PTS-STARTPTS,fps={fpsText},")
-                  .Append($"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,")
-                  .Append($"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,format={pixFilter}");
+                if (c.HasTransform)
+                {
+                    var (w, h, _, _) = Place(c);
+                    sb.Append($"[{inIdx}:{c.StreamIndex}]setpts=PTS-STARTPTS,fps={fpsText},")
+                      .Append($"scale={w}:{h}:flags=lanczos,setsar=1,format={pixFilter}");
+                }
+                else
+                {
+                    sb.Append($"[{inIdx}:{c.StreamIndex}]setpts=PTS-STARTPTS,fps={fpsText},")
+                      .Append($"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,")
+                      .Append($"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,format={pixFilter}");
+                }
                 if (shiftTo.HasValue) sb.Append($",setpts=PTS+{Fmt.Sec(shiftTo.Value)}/TB");
                 sb.Append($"[{outLabel}]");
                 return sb.ToString();
@@ -393,7 +418,15 @@ public static class ExportPlanner
                 if (c.TimelineStart > cursor + Eps) { var gl = $"g{n++}"; graph.Add(GapChain(c.TimelineStart - cursor, gl)); labels.Add(gl); }
                 var idx = AddClipInput(c, project.Source(c.SourceId)!, true);
                 var cl = $"b{n++}";
-                graph.Add(ClipChain(c, idx, cl, null));
+                if (c.HasTransform)
+                {
+                    var raw = $"{cl}r";
+                    graph.Add(ClipChain(c, idx, raw, null));
+                    var (_, _, px, py) = Place(c);
+                    graph.Add($"color=c=black:s={W}x{H}:r={fpsText}:d={Fmt.Sec(c.Length)},format={pixFilter},setsar=1[{cl}bg]");
+                    graph.Add($"[{cl}bg][{raw}]overlay=x={px}:y={py}:shortest=1:format={overlayFmt},format={pixFilter},setsar=1[{cl}]");
+                }
+                else graph.Add(ClipChain(c, idx, cl, null));
                 labels.Add(cl);
                 cursor = c.End;
             }
@@ -409,7 +442,8 @@ public static class ExportPlanner
                     var cl = $"o{ov}";
                     graph.Add(ClipChain(c, idx, cl, c.TimelineStart));
                     var next = $"vo{ov}";
-                    graph.Add($"[{current}][{cl}]overlay=eof_action=pass:format={overlayFmt}:enable='between(t,{Fmt.Sec(c.TimelineStart)},{Fmt.Sec(c.End)})'[{next}]");
+                    var (ox, oy) = c.HasTransform ? (Place(c).x, Place(c).y) : (0, 0);
+                    graph.Add($"[{current}][{cl}]overlay=x={ox}:y={oy}:eof_action=pass:format={overlayFmt}:enable='between(t,{Fmt.Sec(c.TimelineStart)},{Fmt.Sec(c.End)})'[{next}]");
                     current = next;
                     ov++;
                 }

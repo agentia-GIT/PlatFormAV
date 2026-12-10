@@ -32,7 +32,13 @@ public partial class MainWindow : Window
         Timeline.EditBegin += () => AppState.Undo.Capture(Project);
         Timeline.EditCommitted += () => { MarkDirty(); AfterEdit(); };
         Timeline.PlayheadMoved += _ => { UpdateTime(); SchedulePreview(); };
-        Timeline.SelectionChanged += UpdateStatus;
+        Timeline.SelectionChanged += () => { UpdateStatus(); SyncStageSelection(); };
+        Stage.Project = Project;
+        Stage.TransformBegin += () => AppState.Undo.Capture(Project);
+        Stage.TransformChanged += () => { MarkDirty(); var c = Stage.SelectedClipId == null ? null : Project.FindClip(Stage.SelectedClipId); if (c != null) SetStatus($"{c.Name} · position {c.PosX:P0} / {c.PosY:P0} · taille {c.Scale:P0}"); };
+        Stage.TransformCommitted += () => { MarkDirty(); UndoBtn.IsEnabled = AppState.Undo.CanUndo; RedoBtn.IsEnabled = AppState.Undo.CanRedo; };
+        Stage.ClipPicked += id => Timeline.SelectOnly(new[] { id });
+        Stage.LockedEditAttempt += () => SetStatus("Activez « Recompression » (sous l'aperçu) pour déplacer ou redimensionner les vidéos : sans recompression, les flux sont copiés tels quels.");
         Timeline.ViewChanged += SyncScrollBar;
         Timeline.SizeChanged += (_, _) => SyncScrollBar();
         AppState.KeyframesChanged += () => Timeline.Refresh();
@@ -147,8 +153,10 @@ public partial class MainWindow : Window
             Timeline.SelectOnly(Array.Empty<string>());
             AfterEdit();
             Timeline.FitToProject();
-            if (missing.Count > 0)
-                MessageBox.Show(this, "Sources introuvables :\n" + string.Join("\n", missing), "PlatFormAV", MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (missing.Count > 0 &&
+                MessageBox.Show(this, "Sources introuvables :\n" + string.Join("\n", missing) + "\n\nLes rechercher dans un dossier maintenant ?",
+                    "PlatFormAV", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes)
+                _ = RelinkFromFolderAsync();
         }
         catch (Exception ex) { MessageBox.Show(this, "Projet illisible : " + ex.Message, "PlatFormAV", MessageBoxButton.OK, MessageBoxImage.Error); }
     }
@@ -227,6 +235,7 @@ public partial class MainWindow : Window
     private void OnBinDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (BinList.SelectedItem is not MediaSource src) return;
+        if (src.Missing) { SetStatus("Fichier introuvable : clic droit › « Rechercher le fichier… »."); return; }
         AppState.Undo.Capture(Project);
         TimelineEditor.AddSource(Project, src, Timeline.Playhead);
         MarkDirty();
@@ -237,6 +246,10 @@ public partial class MainWindow : Window
 
     private void AfterEdit()
     {
+        Stage.Project = Project;
+        Stage.Editable = Project.Recompress;
+        RecompressBtn.IsChecked = Project.Recompress;
+        Timeline.Fps = Fps();
         BinList.ItemsSource = null;
         BinList.ItemsSource = Project.Sources;
         Timeline.Refresh();
@@ -266,18 +279,9 @@ public partial class MainWindow : Window
 
     private void OnSplit(object sender, RoutedEventArgs e)
     {
+        // La coupe est faite exactement à la tête de lecture. L'alignement sur les images clés ne concerne
+        // que l'export sans recompression (il est signalé à l'export, et indiqué ici dans la barre d'état).
         var t = Timeline.Playhead;
-        if (Timeline.SnapKeyframes)
-        {
-            // Aimante la coupe sur l'image clé la plus proche de la vidéo visible.
-            var (clip, src) = TopVideoAt(t);
-            if (clip != null && src != null && AppState.TryKeyframes(src, clip.StreamIndex) is { } ki && ki.Times.Length > 0)
-            {
-                var k = ki.Nearest(clip.SourceIn + (t - clip.TimelineStart));
-                var nt = clip.TimelineStart + (k - clip.SourceIn);
-                if (nt > clip.TimelineStart + TimelineEditor.MinClipLength && nt < clip.End - TimelineEditor.MinClipLength) t = nt;
-            }
-        }
         AppState.Undo.Capture(Project);
         var rights = TimelineEditor.Split(Project, t, Timeline.Selection.ToList());
         if (rights.Count == 0)
@@ -289,6 +293,19 @@ public partial class MainWindow : Window
         Timeline.SetPlayhead(t);
         MarkDirty();
         AfterEdit();
+
+        var msg = $"Coupé à {Fmt.Timecode(t, Fps())}";
+        if (!Project.Recompress)
+        {
+            var (clip, src) = TopVideoAt(t + 1e-4);
+            if (clip != null && src != null && AppState.TryKeyframes(src, clip.StreamIndex) is { } ki && ki.Times.Length > 0)
+            {
+                var k = ki.PrevAtOrBefore(clip.SourceIn + (t - clip.TimelineStart));
+                var kt = clip.TimelineStart + (k - clip.SourceIn);
+                if (t - kt > 0.02) msg += $" · à l'export sans recompression, ce point recule à l'image clé {Fmt.Timecode(kt, Fps())}";
+            }
+        }
+        SetStatus(msg);
     }
 
     private void OnDelete(object sender, RoutedEventArgs e) => DeleteSelection(false);
@@ -408,6 +425,12 @@ public partial class MainWindow : Window
 
     private void OnKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Delete && BinList.IsKeyboardFocusWithin && BinList.SelectedItem is MediaSource)
+        {
+            RemoveSelectedSource();
+            e.Handled = true;
+            return;
+        }
         if (Keyboard.FocusedElement is TextBox) return;
         var ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
         var shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
@@ -453,31 +476,195 @@ public partial class MainWindow : Window
         _ = UpdatePreviewAsync(t, cts.Token);
     }
 
+    private (double w, double h) CanvasSize()
+    {
+        StreamInfo? best = null;
+        foreach (var c in Project.Tracks.Where(t => t.Kind == TrackKind.Video).SelectMany(t => t.Clips))
+        {
+            var st = Project.Source(c.SourceId)?.Stream(c.StreamIndex);
+            if (st != null && st.Width > 0 && (best == null || (long)st.Width * st.Height > (long)best.Width * best.Height)) best = st;
+        }
+        return best == null ? (1920, 1080) : (best.Width, best.Height);
+    }
+
+    private void SyncStageSelection()
+    {
+        var sel = Project.AllClips.Where(c => Timeline.Selection.Contains(c.Id) && Project.TrackOf(c)?.Kind == TrackKind.Video)
+            .OrderBy(c => Math.Abs(Timeline.Playhead - c.TimelineStart)).ToList();
+        var active = sel.FirstOrDefault(c => Timeline.Playhead >= c.TimelineStart && Timeline.Playhead < c.End) ?? sel.FirstOrDefault();
+        Stage.SelectedClipId = active?.Id;
+    }
+
     private async Task UpdatePreviewAsync(double t, CancellationToken ct)
     {
         try
         {
             await Task.Delay(130, ct);
-            var (clip, src) = TopVideoAt(t);
-            if (clip == null || src == null || AppState.Tools == null || !File.Exists(src.Path))
+            var tools = AppState.Tools;
+            // Pistes vidéo de bas en haut : chaque clip actif sous la tête de lecture devient une couche.
+            var active = new List<(Clip clip, MediaSource src)>();
+            foreach (var tr in Project.Tracks.Where(x => x.Kind == TrackKind.Video && !x.Muted))
+                foreach (var c in tr.Clips)
+                    if (t >= c.TimelineStart && t < c.End && Project.Source(c.SourceId) is { } s && File.Exists(s.Path))
+                        active.Add((c, s));
+
+            var showHint = Project.Sources.Count == 0;
+            if (tools == null || active.Count == 0)
             {
-                PreviewImage.Source = null;
-                PreviewHint.Visibility = PreviewDrop.Visibility = Project.Sources.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                Stage.SetLayers(Array.Empty<PreviewStage.Layer>(), CanvasSize().w, CanvasSize().h);
+                PreviewHint.Visibility = PreviewDrop.Visibility = showHint ? Visibility.Visible : Visibility.Collapsed;
                 return;
             }
-            var bytes = await FrameGrabber.GrabAsync(AppState.Tools, src.Path, clip.SourceIn + (t - clip.TimelineStart), ct);
-            if (ct.IsCancellationRequested || bytes == null) return;
-            var bmp = new BitmapImage();
-            bmp.BeginInit();
-            bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.StreamSource = new MemoryStream(bytes);
-            bmp.EndInit();
-            bmp.Freeze();
-            PreviewImage.Source = bmp;
+
+            var grabs = await Task.WhenAll(active.Select(a =>
+                FrameGrabber.GrabAsync(tools, a.src.Path, a.clip.SourceIn + (t - a.clip.TimelineStart), ct)));
+            if (ct.IsCancellationRequested) return;
+
+            var layers = new List<PreviewStage.Layer>();
+            for (var i = 0; i < active.Count; i++)
+            {
+                if (grabs[i] == null) continue;
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.StreamSource = new MemoryStream(grabs[i]!);
+                bmp.EndInit();
+                bmp.Freeze();
+                layers.Add(new PreviewStage.Layer(active[i].clip.Id, bmp));
+            }
+            var (cw, ch) = CanvasSize();
+            Stage.SetLayers(layers, cw, ch);
+            SyncStageSelection();
             PreviewHint.Visibility = PreviewDrop.Visibility = Visibility.Collapsed;
         }
         catch (OperationCanceledException) { }
         catch { /* aperçu indisponible pour ce média */ }
+    }
+
+    private void OnRecompressToggle(object sender, RoutedEventArgs e)
+    {
+        Project.Recompress = RecompressBtn.IsChecked == true;
+        Stage.Editable = Project.Recompress;
+        Stage.InvalidateVisual();
+        MarkDirty();
+        SetStatus(Project.Recompress
+            ? "Mode recompression : cliquez une vidéo dans l'aperçu, déplacez-la, redimensionnez-la par les coins ou la molette (double-clic pour recentrer)."
+            : "Mode sans recompression : les flux sont copiés tels quels, la position et la taille des vidéos ne s'appliquent pas.");
+    }
+
+    // ───────────────────────── Panneau médias ─────────────────────────
+
+    private void OnBinRightClick(object sender, MouseButtonEventArgs e)
+    {
+        var dep = e.OriginalSource as DependencyObject;
+        while (dep != null && dep is not ListBoxItem) dep = System.Windows.Media.VisualTreeHelper.GetParent(dep);
+        if (dep is ListBoxItem li) li.IsSelected = true;
+    }
+
+    private void OnBinAdd(object sender, RoutedEventArgs e) => OnBinDoubleClick(sender, null!);
+
+    private void OnBinRemove(object sender, RoutedEventArgs e) => RemoveSelectedSource();
+
+    private void RemoveSelectedSource()
+    {
+        if (BinList.SelectedItem is not MediaSource src) return;
+        var n = Project.AllClips.Count(c => c.SourceId == src.Id);
+        var msg = n > 0
+            ? $"Retirer « {src.FileName} » du projet ?\n\n{n} clip(s) qui l'utilisent seront aussi retirés de la timeline. Le fichier n'est pas supprimé du disque."
+            : $"Retirer « {src.FileName} » du projet ?\n\nLe fichier n'est pas supprimé du disque.";
+        if (MessageBox.Show(this, msg, "Supprimer du projet", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        AppState.Undo.Capture(Project);
+        TimelineEditor.RemoveSource(Project, src.Id);
+        Timeline.SelectOnly(Array.Empty<string>());
+        MarkDirty();
+        AfterEdit();
+        SetStatus($"« {src.FileName} » retiré du projet.");
+    }
+
+    private async void OnBinRelink(object sender, RoutedEventArgs e)
+    {
+        if (BinList.SelectedItem is not MediaSource src) return;
+        var dlg = new OpenFileDialog
+        {
+            Title = $"Où se trouve « {src.FileName} » ?",
+            FileName = src.FileName,
+            Filter = $"{src.FileName}|{src.FileName}|Tous les fichiers (*.*)|*.*",
+            InitialDirectory = Directory.Exists(Path.GetDirectoryName(src.Path)) ? Path.GetDirectoryName(src.Path) : AppState.Settings.LastProjectDir,
+        };
+        if (dlg.ShowDialog(this) == true) await RelinkAsync(src, dlg.FileName);
+    }
+
+    private async void OnBinRelinkFolder(object sender, RoutedEventArgs e) => await RelinkFromFolderAsync();
+
+    /// <summary>Relie une source à un nouveau chemin après vérification qu'elle contient bien les mêmes flux.</summary>
+    private async Task<bool> RelinkAsync(MediaSource src, string newPath)
+    {
+        if (AppState.Tools == null) { SetStatus("FFmpeg est requis pour vérifier le fichier (⚙ > Mises à jour)."); return false; }
+        try
+        {
+            var probed = await MediaProbe.ProbeAsync(AppState.Tools, newPath);
+            var used = Project.AllClips.Where(c => c.SourceId == src.Id).ToList();
+            foreach (var c in used)
+            {
+                var old = src.Stream(c.StreamIndex);
+                var now = probed.Stream(c.StreamIndex);
+                if (now == null || (old != null && old.Kind != now.Kind))
+                {
+                    MessageBox.Show(this, $"« {Path.GetFileName(newPath)} » ne contient pas les mêmes flux que la source d'origine (flux {c.StreamIndex} absent ou différent).", "Relier le fichier", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return false;
+                }
+            }
+            if (src.Duration > 0 && Math.Abs(probed.Duration - src.Duration) > 1.0 &&
+                MessageBox.Show(this, $"La durée diffère ({Fmt.Timecode(probed.Duration)} au lieu de {Fmt.Timecode(src.Duration)}). Utiliser quand même ce fichier ?",
+                    "Relier le fichier", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return false;
+
+            AppState.Undo.Capture(Project);
+            src.Path = newPath;
+            src.Duration = probed.Duration;
+            src.StartTime = probed.StartTime;
+            src.FormatBitRate = probed.FormatBitRate;
+            src.FormatName = probed.FormatName;
+            src.Streams = probed.Streams;
+            foreach (var v in src.Streams.Where(s => s.Kind == TrackKind.Video)) _ = AppState.TryKeyframes(src, v.Index);
+            MarkDirty();
+            AfterEdit();
+            SetStatus($"« {src.FileName} » relié : {newPath}");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Fichier illisible : " + ex.Message, "Relier le fichier", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+    }
+
+    /// <summary>Cherche dans un dossier (et ses sous-dossiers) les fichiers des sources introuvables, par leur nom.</summary>
+    private async Task RelinkFromFolderAsync()
+    {
+        var missing = Project.Sources.Where(s => s.Missing).ToList();
+        if (missing.Count == 0) { SetStatus("Tous les médias du projet sont présents."); return; }
+        var dlg = new OpenFolderDialog { Title = $"Dossier où chercher les {missing.Count} média(s) introuvable(s)" };
+        if (dlg.ShowDialog(this) != true) return;
+
+        SetStatus("Recherche dans " + dlg.FolderName + "…");
+        var wanted = missing.Select(s => s.FileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var found = await Task.Run(() =>
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var opt = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.System };
+            foreach (var f in Directory.EnumerateFiles(dlg.FolderName, "*", opt))
+            {
+                var name = Path.GetFileName(f);
+                if (wanted.Contains(name)) map.TryAdd(name, f);
+                if (map.Count == wanted.Count) break;
+            }
+            return map;
+        });
+
+        var ok = 0;
+        foreach (var s in missing)
+            if (found.TryGetValue(s.FileName, out var path) && await RelinkAsync(s, path)) ok++;
+        SetStatus($"{ok} média(s) retrouvé(s) sur {missing.Count}." + (ok < missing.Count ? " Les autres restent introuvables." : ""));
     }
 
     private void OnPlay(object sender, RoutedEventArgs e)
