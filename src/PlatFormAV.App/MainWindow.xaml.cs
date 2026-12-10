@@ -24,6 +24,30 @@ public partial class MainWindow : Window
 
     private Project Project => AppState.Project;
 
+    // Retours écran : un moniteur par piste vidéo active, plus la composition (« Sortie ») en mode recompression.
+    private sealed class Monitor
+    {
+        public PreviewStage View { get; } = new();
+        public Grid Root { get; } = new() { Margin = new Thickness(4) };
+        public TextBlock Label { get; } = new() { FontSize = 11, Foreground = (System.Windows.Media.Brush)Application.Current.FindResource("Muted") };
+        public Monitor()
+        {
+            Root.Children.Add(View);
+            var chip = new Border
+            {
+                Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(170, 8, 10, 15)),
+                CornerRadius = new CornerRadius(8), Padding = new Thickness(8, 2, 8, 3), Margin = new Thickness(10),
+                HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false,
+                Child = Label,
+            };
+            Root.Children.Add(chip);
+        }
+    }
+    private readonly List<Monitor> _monitors = new();
+    private readonly Monitor _output = new();
+    private PreviewStage Stage => _output.View;
+    private string _hostSignature = "";
+
     public MainWindow()
     {
         InitializeComponent();
@@ -493,6 +517,7 @@ public partial class MainWindow : Window
             .OrderBy(c => Math.Abs(Timeline.Playhead - c.TimelineStart)).ToList();
         var active = sel.FirstOrDefault(c => Timeline.Playhead >= c.TimelineStart && Timeline.Playhead < c.End) ?? sel.FirstOrDefault();
         Stage.SelectedClipId = active?.Id;
+        foreach (var m in _monitors) m.View.SelectedClipId = active?.Id;
     }
 
     private async Task UpdatePreviewAsync(double t, CancellationToken ct)
@@ -511,7 +536,7 @@ public partial class MainWindow : Window
             var showHint = Project.Sources.Count == 0;
             if (tools == null || active.Count == 0)
             {
-                Stage.SetLayers(Array.Empty<PreviewStage.Layer>(), CanvasSize().w, CanvasSize().h);
+                ShowMonitors(new List<PreviewStage.Layer>(), new List<string>(), CanvasSize().w, CanvasSize().h);
                 PreviewHint.Visibility = PreviewDrop.Visibility = showHint ? Visibility.Visible : Visibility.Collapsed;
                 return;
             }
@@ -521,9 +546,11 @@ public partial class MainWindow : Window
             if (ct.IsCancellationRequested) return;
 
             var layers = new List<PreviewStage.Layer>();
+            var labels = new List<string>();
             for (var i = 0; i < active.Count; i++)
             {
                 if (grabs[i] == null) continue;
+                labels.Add($"{Project.TrackOf(active[i].clip)?.Name ?? "V"} · {active[i].src.FileName}");
                 var bmp = new BitmapImage();
                 bmp.BeginInit();
                 bmp.CacheOption = BitmapCacheOption.OnLoad;
@@ -533,7 +560,7 @@ public partial class MainWindow : Window
                 layers.Add(new PreviewStage.Layer(active[i].clip.Id, bmp));
             }
             var (cw, ch) = CanvasSize();
-            Stage.SetLayers(layers, cw, ch);
+            ShowMonitors(layers, labels, cw, ch);
             SyncStageSelection();
             PreviewHint.Visibility = PreviewDrop.Visibility = Visibility.Collapsed;
         }
@@ -541,11 +568,65 @@ public partial class MainWindow : Window
         catch { /* aperçu indisponible pour ce média */ }
     }
 
+    /// <summary>
+    /// Un retour écran par vidéo active (côte à côte). En recompression, une fenêtre « Sortie » supplémentaire
+    /// montre la composition finale et permet de déplacer / redimensionner les clips.
+    /// </summary>
+    private void ShowMonitors(List<PreviewStage.Layer> layers, List<string> labels, double cw, double ch)
+    {
+        var compose = Project.Recompress && layers.Count > 0;
+        var perTrack = layers.Count > 0 && (!compose || layers.Count > 1);
+        var count = perTrack ? layers.Count : 0;
+
+        while (_monitors.Count < count)
+        {
+            var m = new Monitor();
+            m.View.Editable = false;
+            m.View.ClipPicked += id => Timeline.SelectOnly(new[] { id });
+            _monitors.Add(m);
+        }
+
+        for (var i = 0; i < count; i++)
+        {
+            var m = _monitors[i];
+            m.View.Project = Project;
+            m.View.Editable = false;
+            m.View.SetLayers(new[] { layers[i] }, cw, ch);
+            m.Label.Text = labels.Count > i ? labels[i] : "";
+        }
+        if (compose)
+        {
+            Stage.Project = Project;
+            Stage.Editable = true;
+            Stage.SetLayers(layers, cw, ch);
+            _output.Label.Text = "Sortie · composition";
+        }
+
+        var sig = $"{count}|{compose}";
+        if (sig == _hostSignature) return;
+        _hostSignature = sig;
+        MonitorsHost.Children.Clear();
+        MonitorsHost.ColumnDefinitions.Clear();
+        var col = 0;
+        for (var i = 0; i < count; i++)
+        {
+            MonitorsHost.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Grid.SetColumn(_monitors[i].Root, col++);
+            MonitorsHost.Children.Add(_monitors[i].Root);
+        }
+        if (compose)
+        {
+            MonitorsHost.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(count > 0 ? 1.6 : 1, GridUnitType.Star) });
+            Grid.SetColumn(_output.Root, col);
+            MonitorsHost.Children.Add(_output.Root);
+        }
+    }
+
     private void OnRecompressToggle(object sender, RoutedEventArgs e)
     {
         Project.Recompress = RecompressBtn.IsChecked == true;
         Stage.Editable = Project.Recompress;
-        Stage.InvalidateVisual();
+        SchedulePreview();
         MarkDirty();
         SetStatus(Project.Recompress
             ? "Mode recompression : cliquez une vidéo dans l'aperçu, déplacez-la, redimensionnez-la par les coins ou la molette (double-clic pour recentrer)."

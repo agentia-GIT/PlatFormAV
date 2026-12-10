@@ -102,7 +102,7 @@
                     </Grid.RowDefinitions>
                     <Border Background="{StaticResource StageGradient}" CornerRadius="14,14,0,0">
                         <Grid>
-                            <local:PreviewStage x:Name="Stage"/>
+                            <Grid x:Name="MonitorsHost" Margin="8"/>
                             <Border x:Name="PreviewDrop" Margin="22" CornerRadius="18" BorderThickness="2" BorderBrush="{StaticResource Border2}"
                                     IsHitTestVisible="False">
                                 <TextBlock x:Name="PreviewHint" Text="Glissez des fichiers ici ou cliquez sur « Importer… »" Foreground="{StaticResource Muted}"
