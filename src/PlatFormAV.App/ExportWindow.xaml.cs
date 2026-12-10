@@ -40,6 +40,10 @@ public partial class ExportWindow : Window
     public ExportWindow()
     {
         InitializeComponent();
+        var wa = SystemParameters.WorkArea;
+        MaxHeight = wa.Height; MaxWidth = wa.Width;
+        Height = Math.Min(Height, wa.Height - 40);
+        Width = Math.Min(Width, wa.Width - 40);
         var s = AppState.Settings;
         Select(_container, s.Container);
         Select(_encoder, s.Encoder);
@@ -57,17 +61,21 @@ public partial class ExportWindow : Window
         Form.Children.Add(_lossless);
         Form.Children.Add(_encode);
         Form.Children.Add(_hint);
-        var outRow = new StackPanel { Orientation = Orientation.Horizontal };
-        outRow.Children.Add(_output);
-        var browse = new Button { Content = "Parcourir…" };
+        var outRow = new DockPanel { LastChildFill = true };
+        var browse = new Button { Content = "Parcourir…", Margin = new Thickness(8, 0, 0, 0) };
         browse.Click += OnBrowse;
+        DockPanel.SetDock(browse, Dock.Right);
         outRow.Children.Add(browse);
+        _output.Width = double.NaN;
+        outRow.Children.Add(_output);
         Row(Form, "Fichier de sortie", outRow);
         Row(Form, "Conteneur", _container);
 
         Row(_encPanel, "Encodeur", _encoder);
         Row(_encPanel, "Preset x265", _preset);
         Row(_encPanel, "Contrôle du débit", _rate);
+        FillSizes();
+        Row(_encPanel, "Dimensions de sortie", _size, "Les vidéos sont ajustées à ces dimensions en gardant leurs proportions : bandes noires si elles sont plus petites ou d'un autre format, réduction si plus grandes.");
         Row(_encPanel, "Facteur de débit (≥ 1)", _factor, "Débit cible = débit vidéo de la source × facteur.");
         Row(_encPanel, "CRF / CQ", _crf);
         var checks = new WrapPanel();
@@ -90,6 +98,30 @@ public partial class ExportWindow : Window
             : first != null ? Path.GetDirectoryName(first.Path) ?? "" : Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
         _output.Text = Path.Combine(dir, (string.IsNullOrWhiteSpace(AppState.Project.Name) || AppState.Project.Name == "Sans titre" ? "montage" : AppState.Project.Name)
                                          + (Value<ContainerFormat>(_container) == ContainerFormat.Mp4 ? ".mp4" : ".mkv"));
+    }
+
+    private readonly ComboBox _size = new() { MinWidth = 300, HorizontalAlignment = HorizontalAlignment.Left };
+
+    private sealed record SizeItem(int W, int H, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    /// <summary>Dimensions présentes sur la table de montage, puis tailles usuelles.</summary>
+    private void FillSizes()
+    {
+        var p = AppState.Project;
+        var used = p.AllClips.Where(c => p.TrackOf(c)?.Kind == TrackKind.Video)
+            .Select(c => p.Source(c.SourceId)?.Stream(c.StreamIndex)).Where(st => st != null && st.Width > 0)
+            .GroupBy(st => (st!.Width / 2 * 2, st.Height / 2 * 2)).OrderByDescending(g => (long)g.Key.Item1 * g.Key.Item2).Select(g => g.Key).ToList();
+        var items = new List<SizeItem>();
+        if (used.Count > 0) items.Add(new SizeItem(0, 0, $"Automatique — plus grande vidéo ({used[0].Item1}x{used[0].Item2})"));
+        else items.Add(new SizeItem(0, 0, "Automatique"));
+        foreach (var (w, h) in used) items.Add(new SizeItem(w, h, $"{w} x {h}  (sur la table de montage)"));
+        foreach (var (w, h, n) in new[] { (3840, 2160, "4K UHD"), (2560, 1440, "QHD"), (1920, 1080, "Full HD"), (1280, 720, "HD"), (854, 480, "480p") })
+            if (!used.Contains((w, h))) items.Add(new SizeItem(w, h, $"{w} x {h}  ({n})"));
+        _size.ItemsSource = items;
+        _size.SelectedIndex = 0;
     }
 
     private void UpdateMode()
@@ -130,6 +162,7 @@ public partial class ExportWindow : Window
         o.RateMode = Value<RateMode>(_rate);
         o.BitrateFactor = Math.Clamp(Dbl(_factor, 1.05), 1.0, 4.0);
         o.Crf = Math.Clamp(Int(_crf, 16), 0, 51);
+        if (_size.SelectedItem is SizeItem si) { o.OutWidth = si.W; o.OutHeight = si.H; }
         o.TenBit = _tenBit.IsChecked == true;
         o.TwoPass = _twoPass.IsChecked == true;
         o.AudioCopyWhenPossible = _audioCopy.IsChecked == true;
@@ -175,6 +208,7 @@ public partial class ExportWindow : Window
         _lastPlan = plan;
         Log($"Plan : {plan.Summary}  ({plan.Steps.Count} étape(s))");
         if (plan.Warnings.Count == 0) Log("Aucun avertissement.");
+        foreach (var n in plan.Notes) Log("• " + n);
         foreach (var w in plan.Warnings) Log("⚠ " + w);
     }
 
@@ -221,6 +255,7 @@ public partial class ExportWindow : Window
             if (plan == null) return;
             _lastPlan = plan;
             Log($"Plan : {plan.Summary}");
+            foreach (var n in plan.Notes) Log("• " + n);
             foreach (var w in plan.Warnings) Log("⚠ " + w);
 
             var progress = new Progress<ExportProgress>(p =>

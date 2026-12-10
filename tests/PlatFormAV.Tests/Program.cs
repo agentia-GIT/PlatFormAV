@@ -335,6 +335,18 @@ internal static class Program
                 var plan = ExportPlanner.Build(proj, Opts(ExportMode.Lossless, "ll_tr.mkv"), kf, null, ff);
                 Check(plan.Warnings.Any(w => w.Contains("ignorées")), "avertissement");
             });
+            await Run("Export x265 : dimensions imposées (agrandissement)", async () =>
+            {
+                var (proj, kf) = await Load(b);
+                var o = Opts(ExportMode.EncodeX265, "enc3.mkv");
+                o.X265Preset = "ultrafast"; o.Encoder = VideoEncoder.X265Cpu; o.TenBit = false; o.OutWidth = 1280; o.OutHeight = 720;
+                var plan = ExportPlanner.Build(proj, o, kf, null, ff);
+                Check(plan.Warnings.Any(x => x.Contains("agrandi")), "agrandissement signalé");
+                await RunPlan(plan);
+                var res = await MediaProbe.ProbeAsync(ff, o.OutputPath);
+                Check(res.FirstVideo!.Width == 1280 && res.FirstVideo.Height == 720, $"taille 1280x720 (obtenu {res.FirstVideo.Width}x{res.FirstVideo.Height})");
+            });
+
             await Run("Export x265 : deux passes", async () =>
             {
                 var (proj, kf) = await Load(b);

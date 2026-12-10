@@ -1,7 +1,7 @@
 <Window Background="{StaticResource Bg}" Foreground="{StaticResource Fg}" FontFamily="Segoe UI Variable Text, Segoe UI" x:Class="PlatFormAV.App.ExportWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Exporter" Width="820" Height="780" MinHeight="560"
+        Title="Exporter" Width="820" Height="780" MinHeight="560" MinWidth="640"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
     <DockPanel>
         <Border DockPanel.Dock="Bottom" Background="{StaticResource Panel}" BorderBrush="{StaticResource Border}" BorderThickness="0,1,0,0" Padding="10">

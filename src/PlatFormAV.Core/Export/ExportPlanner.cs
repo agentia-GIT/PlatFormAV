@@ -18,6 +18,9 @@ public sealed class ExportOptions
     public RateMode RateMode { get; set; } = RateMode.MatchSource;
     public double BitrateFactor { get; set; } = 1.05;
     public int Crf { get; set; } = 16;
+    /// <summary>Dimensions de sortie imposées (0 = la plus grande vidéo de la timeline). Homothétie conservée, bandes noires si besoin.</summary>
+    public int OutWidth { get; set; }
+    public int OutHeight { get; set; }
     public string X265Preset { get; set; } = "medium";
     public bool TenBit { get; set; } = true;
     public bool TwoPass { get; set; }
@@ -74,6 +77,8 @@ public sealed class ExportPlan
 {
     public List<PlanStep> Steps { get; } = new();
     public List<string> Warnings { get; } = new();
+    /// <summary>Informations (réduction, bandes noires, débit relevé) : ni erreur ni risque.</summary>
+    public List<string> Notes { get; } = new();
     public string OutputPath { get; set; } = "";
     public string? TempDir { get; set; }
     public double TotalDuration { get; set; }
@@ -321,6 +326,9 @@ public static class ExportPlanner
         return res;
     }
 
+    // Lanczos + arrondi précis + chroma pleine résolution : meilleur compromis netteté / anneaux pour l'agrandissement comme pour la réduction.
+    private const string ScaleFlags = "lanczos+accurate_rnd+full_chroma_int";
+
     private static readonly string[] Mp4Unfriendly = { "truehd", "dts", "vorbis", "hdmv_pgs_subtitle" };
 
     private static void CheckContainer(Track t, List<Seg> segs, ExportOptions o, ExportPlan plan)
@@ -381,6 +389,17 @@ public static class ExportPlanner
             refVideo ??= new StreamInfo { Width = 1920, Height = 1080, FpsText = "25/1", Fps = 25 };
             W = refVideo.Width / 2 * 2;
             H = refVideo.Height / 2 * 2;
+            if (o.OutWidth >= 16 && o.OutHeight >= 16) { W = o.OutWidth / 2 * 2; H = o.OutHeight / 2 * 2; }
+            foreach (var c in vClips)
+            {
+                var st = project.Source(c.SourceId)!.Stream(c.StreamIndex);
+                if (st == null || st.Width <= 0) continue;
+                var fit = Math.Min((double)W / st.Width, (double)H / st.Height);
+                if (fit > 1.001 && !c.HasTransform) plan.Warnings.Add($"« {c.Name} » ({st.Width}x{st.Height}) est agrandi ×{fit:0.##} vers {W}x{H} (Lanczos) : l'image ne gagne pas en détail.");
+                else if (fit < 0.999 && !c.HasTransform) plan.Notes.Add($"« {c.Name} » ({st.Width}x{st.Height}) est réduit ×{fit:0.##} vers {W}x{H} (Lanczos).");
+                if (!c.HasTransform && Math.Abs(st.Width * (double)H - st.Height * (double)W) > 0.02 * st.Width * H)
+                    plan.Notes.Add($"« {c.Name} » : format d'image différent, bandes noires ajoutées (homothétie conservée).");
+            }
             fpsText = refVideo.FpsText.Length > 0 ? refVideo.FpsText : "25";
             var pixFilter = o.TenBit || refVideo.IsHdr ? "yuv420p10le" : "yuv420p";
             var overlayFmt = pixFilter == "yuv420p10le" ? "yuv420p10" : "yuv420";
@@ -406,12 +425,12 @@ public static class ExportPlanner
                 {
                     var (w, h, _, _) = Place(c);
                     sb.Append($"[{inIdx}:{c.StreamIndex}]setpts=PTS-STARTPTS,fps={fpsText},")
-                      .Append($"scale={w}:{h}:flags=lanczos,setsar=1,format={pixFilter}");
+                      .Append($"scale={w}:{h}:flags={ScaleFlags},setsar=1,format={pixFilter}");
                 }
                 else
                 {
                     sb.Append($"[{inIdx}:{c.StreamIndex}]setpts=PTS-STARTPTS,fps={fpsText},")
-                      .Append($"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,")
+                      .Append($"scale={W}:{H}:force_original_aspect_ratio=decrease:flags={ScaleFlags},")
                       .Append($"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,format={pixFilter}");
                 }
                 if (shiftTo.HasValue) sb.Append($",setpts=PTS+{Fmt.Sec(shiftTo.Value)}/TB");
@@ -545,7 +564,18 @@ public static class ExportPlanner
         if (videoLabel != null && rateMode == RateMode.MatchSource)
         {
             var srcBr = vClips.Select(c => project.Source(c.SourceId)!.Stream(c.StreamIndex)?.BitRate ?? 0).DefaultIfEmpty(0).Max();
-            if (srcBr > 0) targetKbps = Math.Max(300, srcBr / 1000.0 * Math.Max(1.0, o.BitrateFactor));
+            if (srcBr > 0)
+            {
+                targetKbps = Math.Max(300, srcBr / 1000.0 * Math.Max(1.0, o.BitrateFactor));
+                // Agrandissement : plus de pixels à coder, le débit suit (exposant 0,75 : le détail ajouté est faible).
+                var refPx = (double)(refVideo?.Width ?? W) * (refVideo?.Height ?? H);
+                var ratio = refPx > 0 ? (double)W * H / refPx : 1;
+                if (ratio > 1.01)
+                {
+                    targetKbps *= Math.Pow(ratio, 0.75);
+                    plan.Notes.Add($"Débit relevé ×{Math.Pow(ratio, 0.75):0.##} pour la taille de sortie {W}x{H}.");
+                }
+            }
             else
             {
                 rateMode = RateMode.Crf;
