@@ -18,19 +18,27 @@ jobs:
   tests:
     name: Tests du moteur (FFmpeg réel)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
       - name: Installer FFmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        timeout-minutes: 5
+        run: |
+          for i in 1 2 3; do
+            sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y --no-install-recommends ffmpeg && break
+            echo "tentative $i échouée, nouvel essai"; sleep 10
+          done
+          ffmpeg -version | head -1
       - name: Lancer les tests
         run: dotnet run --project tests/PlatFormAV.Tests -c Release
 
   windows:
     name: Application Windows (exe unique)
     runs-on: windows-latest
+    timeout-minutes: 20
     needs: tests
     steps:
       - uses: actions/checkout@v4
