@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using PlatFormAV.Core.Editing;
+using PlatFormAV.Core.Export;
 using PlatFormAV.Core.Hardware;
 using PlatFormAV.Core.Media;
 using PlatFormAV.Core.Models;
@@ -82,6 +83,31 @@ public static class AppState
         }
         lock (Keyframes) Keyframes[k] = idx;
         return idx;
+    }
+
+    // ── Phrases des sous-titres (aperçu) ──
+    private static readonly Dictionary<string, List<Cue>> SubCues = new();
+
+    /// <summary>Phrases d'un flux de sous-titres texte (extraites une fois en SRT). Vide pour les sous-titres image.</summary>
+    public static async Task<List<Cue>> SubtitleCuesAsync(MediaSource s, int stream)
+    {
+        var key = s.Path + "|" + stream;
+        lock (SubCues) if (SubCues.TryGetValue(key, out var c)) return c;
+        var list = new List<Cue>();
+        var st = s.Stream(stream);
+        if (Tools != null && st != null && !st.IsBitmapSubtitle && File.Exists(s.Path))
+        {
+            var tmp = Path.Combine(Path.GetTempPath(), "pfav_sub_" + Guid.NewGuid().ToString("N")[..8] + ".srt");
+            try
+            {
+                var r = await ProcessRunner.RunAsync(Tools.FfmpegPath, new[] { "-y", "-v", "error", "-i", s.Path, "-map", $"0:{stream}", "-c:s", "srt", tmp });
+                if (r.ExitCode == 0 && File.Exists(tmp)) list = SubtitleExport.ParseSrt(await File.ReadAllTextAsync(tmp));
+            }
+            catch { }
+            finally { try { File.Delete(tmp); } catch { } }
+        }
+        lock (SubCues) SubCues[key] = list;
+        return list;
     }
 
     public static void Save() { try { SettingsStore.Save(Settings); } catch { } }

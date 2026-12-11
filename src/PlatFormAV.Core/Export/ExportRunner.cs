@@ -60,6 +60,12 @@ public static class ExportRunner
                 }
 
                 log?.Invoke($"── {step.Title} ({i + 1}/{plan.Steps.Count})");
+                if (step.Custom != null)
+                {
+                    await step.Custom(ct).ConfigureAwait(false);
+                    doneWork += Math.Max(0.001, step.Duration);
+                    continue;
+                }
                 log?.Invoke(step.ToCommandLine(ff.FfmpegPath));
 
                 var stepWork = Math.Max(0.001, step.Duration);

@@ -52,6 +52,7 @@
                                 <MenuItem Header="Pistes">
                                     <MenuItem Header="Ajouter une piste vidéo" Click="OnAddVideoTrack"/>
                                     <MenuItem Header="Ajouter une piste audio" Click="OnAddAudioTrack"/>
+                                <MenuItem Header="Ajouter une piste de sous-titres" Click="OnAddSubTrack"/>
                                 </MenuItem>
                                 <MenuItem Header="Projet">
                                     <MenuItem Header="Réglages : cadence et zone de travail…" Click="OnProjectSettings"/>
@@ -78,8 +79,8 @@
             <Border Grid.Column="0" Style="{StaticResource Card}" Padding="12">
                 <DockPanel>
                     <TextBlock DockPanel.Dock="Top" Text="MÉDIAS" Style="{StaticResource SectionTitle}"/>
-                    <ListBox x:Name="BinList" MouseDoubleClick="OnBinDoubleClick" HorizontalContentAlignment="Stretch"
-                             PreviewMouseRightButtonDown="OnBinRightClick" ToolTip="Double-clic : ajouter à la timeline · clic droit : rechercher / supprimer · Suppr : retirer du projet">
+                    <ListBox x:Name="BinList" MouseDoubleClick="OnBinDoubleClick" PreviewMouseLeftButtonDown="OnBinMouseDown" PreviewMouseMove="OnBinMouseMove" HorizontalContentAlignment="Stretch"
+                             PreviewMouseRightButtonDown="OnBinRightClick" ToolTip="Glisser vers la table de montage ou double-clic : ajouter (choix des pistes audio / sous-titres) · clic droit : rechercher / supprimer · Suppr : retirer du projet">
                         <ListBox.ContextMenu>
                             <ContextMenu>
                                 <MenuItem Header="Ajouter à la timeline" Click="OnBinAdd"/>
@@ -127,7 +128,11 @@
                                 <TextBlock x:Name="PreviewHint" Text="Glissez des fichiers ici ou cliquez sur « Importer… »" Foreground="{StaticResource Muted}"
                                            FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
-                            <Border x:Name="PerfBanner" Visibility="Collapsed" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="12" Padding="14,8"
+                                                        <Border x:Name="SubOverlay" Visibility="Collapsed" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="40,0,40,64" Padding="12,4"
+                                    Background="#B0000000" CornerRadius="6" IsHitTestVisible="False">
+                                <TextBlock x:Name="SubOverlayText" Foreground="White" FontSize="17" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="900"/>
+                            </Border>
+<Border x:Name="PerfBanner" Visibility="Collapsed" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="12" Padding="14,8"
                                     Background="#1C1A38" BorderBrush="{StaticResource Accent}" BorderThickness="1" CornerRadius="10">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock x:Name="PerfBannerText" Foreground="{StaticResource Fg}" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="520"/>
@@ -181,6 +186,7 @@
                             <TextBlock Text="PISTES" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" Margin="4,0,8,0"/>
                             <Button Style="{StaticResource GhostBtn}" Content="+ Vidéo" ToolTip="Ajouter une piste vidéo" Click="OnAddVideoTrack"/>
                             <Button Style="{StaticResource GhostBtn}" Content="+ Audio" ToolTip="Ajouter une piste audio" Click="OnAddAudioTrack"/>
+                            <Button Style="{StaticResource GhostBtn}" Content="+ Sous-titres" ToolTip="Ajouter une piste de sous-titres" Click="OnAddSubTrack"/>
                             <Border Width="1" Background="{StaticResource Border2}" Margin="8,4"/>
                             <Button Style="{StaticResource AccentBtn}" Content="✂ Couper" ToolTip="Couper à la tête de lecture (S). Sans sélection : toutes les pistes." Click="OnSplit"/>
                             <Button Style="{StaticResource GhostBtn}" Content="Supprimer" ToolTip="Supprimer la sélection (Suppr)" Click="OnDelete"/>
@@ -216,7 +222,7 @@
                 </Border>
 
                 <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="Transparent">
-                    <local:TimelineControl x:Name="Timeline">
+                    <local:TimelineControl x:Name="Timeline" AllowDrop="True" DragOver="OnTimelineDragOver" Drop="OnTimelineDrop">
                         <local:TimelineControl.ContextMenu>
                             <ContextMenu>
                                 <MenuItem Header="Durée / position…" Click="OnInspectDuration"/>

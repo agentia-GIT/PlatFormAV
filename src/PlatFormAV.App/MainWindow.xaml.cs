@@ -239,7 +239,7 @@ public partial class MainWindow : Window
             MessageBox.Show(this, "FFmpeg est requis. Ouvrez ⚙ > Mises à jour pour l'installer.", "PlatFormAV", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        var wasEmpty = Project.Duration <= 0;
+        var added = 0;
         foreach (var f in files)
         {
             try
@@ -249,9 +249,13 @@ public partial class MainWindow : Window
                 if (src.Streams.Count == 0) { SetStatus("Aucun flux audio/vidéo dans " + Path.GetFileName(f)); continue; }
                 var existing = Project.Sources.FirstOrDefault(s => string.Equals(s.Path, f, StringComparison.OrdinalIgnoreCase));
                 if (existing != null) src = existing;
-                AppState.Undo.Capture(Project);
-                TimelineEditor.AddSource(Project, src, Project.Duration);
-                MarkDirty();
+                if (existing == null)
+                {
+                    AppState.Undo.Capture(Project);
+                    Project.Sources.Add(src);
+                    added++;
+                    MarkDirty();
+                }
                 foreach (var v in src.Streams.Where(s => s.Kind == TrackKind.Video)) _ = AppState.TryKeyframes(src, v.Index);
                 if (Project.Perf is { ProxyEnabled: true, ProxyAuto: true, ProxyDirConfirmed: true } && src.FirstVideo != null) AppState.Proxies.Enqueue(src);
             }
@@ -261,18 +265,71 @@ public partial class MainWindow : Window
             }
         }
         AfterEdit();
-        if (wasEmpty) Timeline.FitToProject();
-        SetStatus($"{Project.Sources.Count} média(s) · durée {Fmt.Timecode(Project.Duration)}");
+        SetStatus($"{added} média(s) ajouté(s) au chutier ({Project.Sources.Count} au total). Glissez-les sur la table de montage ou double-cliquez pour choisir les pistes.");
     }
 
     private void OnBinDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (BinList.SelectedItem is not MediaSource src) return;
+        AddSourceToTimeline(src, Timeline.Playhead);
+    }
+
+    /// <summary>Pose un média du chutier sur la table de montage ; propose le choix des pistes audio et sous-titres s'il y en a.</summary>
+    private void AddSourceToTimeline(MediaSource src, double at)
+    {
         if (src.Missing) { SetStatus("Fichier introuvable : clic droit › « Rechercher le fichier… »."); return; }
+        ISet<int>? chosen = null;
+        var audio = src.Streams.Count(s => s.Kind == TrackKind.Audio);
+        var subs = src.Streams.Count(s => s.Kind == TrackKind.Subtitle);
+        if (audio > 1 || subs > 0)
+        {
+            var dlg = new StreamPickerWindow(src) { Owner = this };
+            if (dlg.ShowDialog() != true) return;
+            chosen = dlg.Selected;
+        }
+        var wasEmpty = Project.Duration <= 0;
         AppState.Undo.Capture(Project);
-        TimelineEditor.AddSource(Project, src, Timeline.Playhead);
+        var created = TimelineEditor.AddSource(Project, src, Math.Max(0, at), chosen);
+        if (created.Count == 0) { AppState.Undo.DropLast(); SetStatus("Aucune piste ajoutée."); return; }
         MarkDirty();
         AfterEdit();
+        if (wasEmpty) Timeline.FitToProject();
+        Timeline.SelectOnly(created.Select(c => c.Id));
+        SetStatus($"« {src.FileName} » ajouté : {created.Count} piste(s).");
+    }
+
+    private Point _binDragStart;
+
+    private void OnBinMouseDown(object sender, MouseButtonEventArgs e) => _binDragStart = e.GetPosition(null);
+
+    private void OnBinMouseMove(object sender, MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed || BinList.SelectedItem is not MediaSource src) return;
+        var p = e.GetPosition(null);
+        if (Math.Abs(p.X - _binDragStart.X) < SystemParameters.MinimumHorizontalDragDistance
+            && Math.Abs(p.Y - _binDragStart.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+        // Seul un clic sur un élément (pas sur la barre de défilement) lance le glisser.
+        var dep = e.OriginalSource as DependencyObject;
+        while (dep != null && dep is not ListBoxItem && dep is not System.Windows.Controls.Primitives.ScrollBar) dep = System.Windows.Media.VisualTreeHelper.GetParent(dep);
+        if (dep is not ListBoxItem) return;
+        DragDrop.DoDragDrop(BinList, new DataObject("PFAVSource", src.Id), DragDropEffects.Copy);
+    }
+
+    private void OnTimelineDragOver(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent("PFAVSource")) return;
+        e.Effects = DragDropEffects.Copy;
+        e.Handled = true;
+    }
+
+    private void OnTimelineDrop(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent("PFAVSource")) return;
+        e.Handled = true;
+        var src = Project.Source((string)e.Data.GetData("PFAVSource")!);
+        if (src == null) return;
+        var t = Math.Max(0, Timeline.XToTime(e.GetPosition(Timeline).X));
+        AddSourceToTimeline(src, t);
     }
 
     // ───────────────────────── Édition ─────────────────────────
@@ -421,6 +478,7 @@ public partial class MainWindow : Window
     }
 
     private void OnAddVideoTrack(object sender, RoutedEventArgs e) { AppState.Undo.Capture(Project); TimelineEditor.AddTrack(Project, TrackKind.Video); MarkDirty(); AfterEdit(); }
+    private void OnAddSubTrack(object sender, RoutedEventArgs e) { AppState.Undo.Capture(Project); TimelineEditor.AddTrack(Project, TrackKind.Subtitle); MarkDirty(); AfterEdit(); }
     private void OnAddAudioTrack(object sender, RoutedEventArgs e) { AppState.Undo.Capture(Project); TimelineEditor.AddTrack(Project, TrackKind.Audio); MarkDirty(); AfterEdit(); }
 
     private void OnGain(object sender, RoutedEventArgs e)
@@ -808,6 +866,7 @@ public partial class MainWindow : Window
         try
         {
             await Task.Delay(130, ct);
+            _ = UpdateSubtitleOverlayAsync(t, ct);
             var tools = AppState.Tools;
             // Pistes vidéo de bas en haut : chaque clip actif sous la tête de lecture devient une couche.
             var active = new List<(Clip clip, MediaSource src)>();
@@ -849,6 +908,27 @@ public partial class MainWindow : Window
         }
         catch (OperationCanceledException) { }
         catch { /* aperçu indisponible pour ce média */ }
+    }
+
+    private async Task UpdateSubtitleOverlayAsync(double t, CancellationToken ct)
+    {
+        try
+        {
+            var text = "";
+            foreach (var tr in Project.Tracks.Where(x => x.Kind == TrackKind.Subtitle && !x.Muted))
+            {
+                var c = tr.Clips.FirstOrDefault(c => t >= c.TimelineStart && t < c.End);
+                var src = c == null ? null : Project.Source(c.SourceId);
+                if (c == null || src == null) continue;
+                var cues = await AppState.SubtitleCuesAsync(src, c.StreamIndex);
+                var s = SubtitleExport.TextAt(cues, c.SrcAt(t));
+                if (s.Length > 0) { text = s; break; }
+            }
+            if (ct.IsCancellationRequested) return;
+            SubOverlayText.Text = System.Text.RegularExpressions.Regex.Replace(text, "<[^>]+>", "");
+            SubOverlay.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        catch { /* sous-titres indisponibles pour ce média */ }
     }
 
     /// <summary>

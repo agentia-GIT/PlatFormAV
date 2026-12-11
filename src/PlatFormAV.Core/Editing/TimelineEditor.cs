@@ -10,10 +10,12 @@ public static class TimelineEditor
     public const double MinClipLength = 0.04;
     private const double Eps = 1e-6;
 
+    public static string Prefix(TrackKind kind) => kind switch { TrackKind.Video => "V", TrackKind.Subtitle => "S", _ => "A" };
+
     public static Track AddTrack(Project p, TrackKind kind)
     {
         var n = p.Tracks.Count(t => t.Kind == kind) + 1;
-        var track = new Track { Kind = kind, Name = (kind == TrackKind.Video ? "V" : "A") + n };
+        var track = new Track { Kind = kind, Name = Prefix(kind) + n };
         if (kind == TrackKind.Video)
         {
             var lastVideo = p.Tracks.FindLastIndex(t => t.Kind == TrackKind.Video);
@@ -25,7 +27,7 @@ public static class TimelineEditor
 
     /// <summary>La première piste de chaque type (V1, A1) est protégée.</summary>
     public static bool CanRemoveTrack(Project p, Track t) =>
-        p.Tracks.Contains(t) && p.Tracks.First(x => x.Kind == t.Kind) != t;
+        p.Tracks.Contains(t) && (t.Kind == TrackKind.Subtitle || p.Tracks.First(x => x.Kind == t.Kind) != t);
 
     /// <summary>Supprime une piste et ses clips, puis renumérote les pistes du même type. Retourne le nombre de clips supprimés (-1 si refusé).</summary>
     public static int RemoveTrack(Project p, Track t)
@@ -34,7 +36,7 @@ public static class TimelineEditor
         var n = t.Clips.Count;
         p.Tracks.Remove(t);
         var i = 1;
-        foreach (var x in p.Tracks.Where(x => x.Kind == t.Kind)) x.Name = (t.Kind == TrackKind.Video ? "V" : "A") + i++;
+        foreach (var x in p.Tracks.Where(x => x.Kind == t.Kind)) x.Name = Prefix(t.Kind) + i++;
         return n;
     }
 
@@ -48,17 +50,23 @@ public static class TimelineEditor
     /// Ajoute une source : 1 clip vidéo + 1 clip par piste audio, tous liés (même GroupId).
     /// Les flux sont posés en bout de timeline si l'emplacement demandé est occupé.
     /// </summary>
-    public static List<Clip> AddSource(Project p, MediaSource src, double at = 0)
+    public static List<Clip> AddSource(Project p, MediaSource src, double at = 0, ISet<int>? streams = null)
     {
         if (p.Source(src.Id) == null) p.Sources.Add(src);
         var group = MediaSource.NewId();
         var targets = new List<(StreamInfo s, Track t)>();
 
+        bool Wanted(StreamInfo s) => streams == null || streams.Contains(s.Index);
         var v = src.Streams.FirstOrDefault(s => s.Kind == TrackKind.Video);
-        if (v != null) targets.Add((v, NthTrack(p, TrackKind.Video, 0)));
+        if (v != null && Wanted(v)) targets.Add((v, NthTrack(p, TrackKind.Video, 0)));
         var ai = 0;
-        foreach (var a in src.Streams.Where(s => s.Kind == TrackKind.Audio))
+        foreach (var a in src.Streams.Where(s => s.Kind == TrackKind.Audio && Wanted(s)))
             targets.Add((a, NthTrack(p, TrackKind.Audio, ai++)));
+        // Sous-titres : jamais ajoutés automatiquement (streams == null) ; seulement ceux que l'utilisateur a choisis.
+        var si = 0;
+        if (streams != null)
+            foreach (var st in src.Streams.Where(s => s.Kind == TrackKind.Subtitle && s.Index >= 0 && streams.Contains(s.Index)))
+                targets.Add((st, NthTrack(p, TrackKind.Subtitle, si++)));
 
         var length = src.Duration > 0 ? src.Duration : targets.Select(t => t.s.Duration).DefaultIfEmpty(0).Max();
         if (length <= 0 || targets.Count == 0) return new List<Clip>();
@@ -92,7 +100,7 @@ public static class TimelineEditor
             };
             t.Clips.Add(clip);
             t.Sort();
-            if (t.Kind == TrackKind.Audio && t.Language.Length == 0) t.Language = s.Language;
+            if (t.Kind != TrackKind.Video && t.Language.Length == 0) t.Language = s.Language;
             created.Add(clip);
         }
         return created;

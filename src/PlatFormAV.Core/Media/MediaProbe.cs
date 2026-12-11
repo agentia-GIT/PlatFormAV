@@ -34,13 +34,13 @@ public static class MediaProbe
             foreach (var s in streams.EnumerateArray())
             {
                 var type = Str(s, "codec_type");
-                if (type != "video" && type != "audio") continue;
+                if (type != "video" && type != "audio" && type != "subtitle") continue;
                 if (s.TryGetProperty("disposition", out var disp) && Int(disp, "attached_pic") == 1) continue;
 
                 var si = new StreamInfo
                 {
                     Index = Int(s, "index"),
-                    Kind = type == "video" ? TrackKind.Video : TrackKind.Audio,
+                    Kind = type == "video" ? TrackKind.Video : type == "subtitle" ? TrackKind.Subtitle : TrackKind.Audio,
                     Codec = Str(s, "codec_name"),
                     Profile = Str(s, "profile"),
                     Duration = Dbl(s, "duration"),
@@ -74,7 +74,7 @@ public static class MediaProbe
                     var raw = Int(s, "bits_per_raw_sample");
                     si.BitDepth = raw > 0 ? raw : DepthFromPixFmt(si.PixFmt);
                 }
-                else
+                else if (si.Kind == TrackKind.Audio)
                 {
                     si.Channels = Int(s, "channels");
                     si.ChannelLayout = Str(s, "channel_layout");

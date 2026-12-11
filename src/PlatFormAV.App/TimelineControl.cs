@@ -11,7 +11,7 @@ namespace PlatFormAV.App;
 /// <summary>Table de montage multi-pistes : règle, pistes, clips, images clés, tête de lecture.</summary>
 public sealed class TimelineControl : FrameworkElement
 {
-    public const double HeaderW = 128, RulerH = 28, VideoH = 60, AudioH = 48, RowGap = 4;
+    public const double HeaderW = 128, RulerH = 28, VideoH = 60, AudioH = 48, SubH = 48, RowGap = 4;
 
     public Project Project { get; set; } = new();
     public double Zoom { get; private set; } = 60;       // pixels par seconde
@@ -64,6 +64,11 @@ public sealed class TimelineControl : FrameworkElement
         {
             rows.Add(new Row(t, y, AudioH));
             y += AudioH + RowGap;
+        }
+        foreach (var t in Project.Tracks.Where(t => t.Kind == TrackKind.Subtitle))
+        {
+            rows.Add(new Row(t, y, SubH));
+            y += SubH + RowGap;
         }
         return rows;
     }
@@ -137,6 +142,7 @@ public sealed class TimelineControl : FrameworkElement
     private static readonly Brush HeaderBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x10, 0x14, 0x1D)));
     private static readonly Brush ChipBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x22, 0x2A, 0x3D)));
     private static readonly Brush VideoBrush = Frozen(Grad(Color.FromRgb(0x6A, 0x58, 0xF0), Color.FromRgb(0x3B, 0x33, 0x9C)));
+    private static readonly Brush SubBrush = Frozen(Grad(Color.FromRgb(0xF2, 0xA6, 0x3B), Color.FromRgb(0xA8, 0x62, 0x14)));
     private static readonly Brush AudioBrush = Frozen(Grad(Color.FromRgb(0x2B, 0xC9, 0xB0), Color.FromRgb(0x14, 0x7A, 0x72)));
     private static readonly Brush TextBrush = Frozen(new SolidColorBrush(Color.FromRgb(0xE7, 0xEA, 0xF3)));
     private static readonly Brush ClipTextBrush = Frozen(new SolidColorBrush(Color.FromRgb(0xFF, 0xFF, 0xFF)));
@@ -210,7 +216,7 @@ public sealed class TimelineControl : FrameworkElement
         {
             dc.DrawRoundedRectangle(HeaderBrush, GridPen, new Rect(4, r.Y + 1, HeaderW - 10, r.H - 2), 8, 8);
             dc.DrawText(Txt(r.Track.Name, 13, r.Track.Muted ? MutedBrush : TextBrush), new Point(10, r.Y + 6));
-            dc.DrawText(Txt(r.Track.Kind == TrackKind.Video ? "Vidéo" : "Audio", 10, MutedBrush), new Point(10, r.Y + 24));
+            dc.DrawText(Txt(r.Track.Kind == TrackKind.Video ? "Vidéo" : r.Track.Kind == TrackKind.Subtitle ? "Sous-titres" : "Audio", 10, MutedBrush), new Point(10, r.Y + 24));
             var mute = MuteRect(r);
             dc.DrawRoundedRectangle(r.Track.Muted ? MuteOnBrush : ChipBrush, null, mute, 7, 7);
             dc.DrawText(Txt("M", 11, TextBrush), new Point(mute.X + 6, mute.Y + 3));
@@ -265,7 +271,7 @@ public sealed class TimelineControl : FrameworkElement
             var x2 = TimeToX(c.End);
             if (x2 < HeaderW || x1 > w) continue;
             var rect = new Rect(x1, r.Y + 1, Math.Max(2, x2 - x1), r.H - 2);
-            var baseBrush = r.Track.Kind == TrackKind.Video ? VideoBrush : AudioBrush;
+            var baseBrush = r.Track.Kind == TrackKind.Video ? VideoBrush : r.Track.Kind == TrackKind.Subtitle ? SubBrush : AudioBrush;
             dc.PushOpacity(r.Track.Muted ? 0.4 : 1.0);
             dc.DrawRoundedRectangle(baseBrush, EdgePen, rect, 6, 6);
 

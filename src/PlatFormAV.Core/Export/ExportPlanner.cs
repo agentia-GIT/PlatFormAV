@@ -75,6 +75,8 @@ public sealed class PlanStep
     /// <summary>Durée de sortie attendue (s), pour la barre de progression.</summary>
     public double Duration { get; set; }
     public Dictionary<string, string> FilesToWrite { get; } = new();
+    /// <summary>Étape exécutée par l'application (sans FFmpeg), p. ex. la fusion des sous-titres.</summary>
+    public Func<CancellationToken, Task>? Custom { get; set; }
     public string? WorkDir { get; set; }
 
     public string ToCommandLine(string ffmpeg)
@@ -202,6 +204,7 @@ public static class ExportPlanner
         for (int ti = 0; ti < tracks.Count; ti++)
         {
             var t = tracks[ti];
+            if (t.Kind == TrackKind.Subtitle) continue;
             var segs = t.Clips.OrderBy(c => c.TimelineStart).Select(c =>
             {
                 var src = project.Source(c.SourceId)!;
@@ -275,6 +278,11 @@ public static class ExportPlanner
             totalDur = Math.Max(totalDur, lead + segs.Sum(s => s.Dur));
         }
 
+        var sub = SubtitleExport.Plan(project, tracks, o, plan, inputCount);
+        inputs.AddRange(sub.InputArgs);
+        maps.AddRange(sub.MapArgs);
+        meta.AddRange(sub.CodecArgs);
+        meta.AddRange(sub.MetaArgs);
         var final = new PlanStep { Title = "Assemblage (copie des flux, sans recompression)", Duration = totalDur };
         final.Args.AddRange(Head());
         final.Args.AddRange(inputs);
@@ -285,7 +293,7 @@ public static class ExportPlanner
         final.Args.Add(o.OutputPath);
         plan.Steps.Add(final);
         plan.TotalDuration = totalDur;
-        plan.Summary = $"Sans recompression · {vOut} piste(s) vidéo, {aOut} piste(s) audio · {Fmt.Timecode(totalDur)}";
+        plan.Summary = $"Sans recompression · {vOut} piste(s) vidéo, {aOut} piste(s) audio" + (sub.Count > 0 ? $", {sub.Count} sous-titre(s)" : "") + $" · {Fmt.Timecode(totalDur)}";
     }
 
     /// <summary>
@@ -314,7 +322,7 @@ public static class ExportPlanner
     }
 
     private static string Signature(StreamInfo? st) =>
-        st == null ? "?" : st.Kind == TrackKind.Video
+        st == null ? "?" : st.Kind == TrackKind.Subtitle ? st.Codec.ToUpperInvariant() : st.Kind == TrackKind.Video
             ? $"{st.Codec.ToUpperInvariant()} {st.Width}x{st.Height} {st.PixFmt} {st.Fps.ToString("0.###", CultureInfo.InvariantCulture)} fps"
             : $"{st.Codec.ToUpperInvariant()} {st.SampleRate} Hz {st.Channels} ch";
 
@@ -332,7 +340,7 @@ public static class ExportPlanner
     public static List<string> FormatMismatches(Project project)
     {
         var res = new List<string>();
-        foreach (var t in project.Tracks)
+        foreach (var t in project.Tracks.Where(t => t.Kind != TrackKind.Subtitle))
         {
             var sig = t.Clips.Select(c => Signature(project.Source(c.SourceId)?.Stream(c.StreamIndex))).Distinct().ToList();
             if (sig.Count > 1) res.Add($"{t.Name} : formats différents — {string.Join("  ≠  ", sig)}");
@@ -365,7 +373,8 @@ public static class ExportPlanner
         var vTracks = tracks.Where(t => t.Kind == TrackKind.Video).ToList();
         var aTracks = tracks.Where(t => t.Kind == TrackKind.Audio).ToList();
         var vClips = vTracks.SelectMany(t => t.Clips).ToList();
-        var total = tracks.SelectMany(t => t.Clips).Max(c => c.End);
+        var total = tracks.Where(t => t.Kind != TrackKind.Subtitle).SelectMany(t => t.Clips).Select(c => c.End).DefaultIfEmpty(0).Max();
+        if (total <= 0) total = tracks.SelectMany(t => t.Clips).Max(c => c.End);
         plan.TotalDuration = total;
 
         var inputArgs = new List<string>();
@@ -698,6 +707,8 @@ public static class ExportPlanner
         };
         fin.Args.AddRange(Head());
         fin.Args.AddRange(inputArgs);
+        var subPlan = SubtitleExport.Plan(project, tracks, o, plan, inputCount);
+        fin.Args.AddRange(subPlan.InputArgs);
         if (graph.Count > 0) FilterOpt(graphText, fin);
         if (videoLabel != null)
         {
@@ -705,7 +716,10 @@ public static class ExportPlanner
             fin.Args.AddRange(VideoArgs(o.TwoPass && enc == VideoEncoder.X265Cpu && rateMode == RateMode.MatchSource ? 2 : 0));
         }
         fin.Args.AddRange(audioMaps);
+        fin.Args.AddRange(subPlan.MapArgs);
         fin.Args.AddRange(audioCodecArgs);
+        fin.Args.AddRange(subPlan.CodecArgs);
+        fin.Args.AddRange(subPlan.MetaArgs);
         fin.Args.AddRange(new[] { "-map_metadata", "-1", "-map_chapters", "-1" });
         fin.Args.AddRange(audioMeta);
         if (o.MaxMuxingQueue > 0) fin.Args.AddRange(new[] { "-max_muxing_queue_size", o.MaxMuxingQueue.ToString(CultureInfo.InvariantCulture) });

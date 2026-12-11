@@ -603,6 +603,64 @@ internal static class Program
                 var bench = await PerfAdvisor.BenchmarkAsync(ff!, proj, Path.Combine(work, "px_rec"), CancellationToken.None);
                 Check(bench.GrabMsOriginal > 0 && bench.WriteMbPerSec > 0, "mesure réelle");
             });
+            await Run("Sous-titres : choix des flux, piste S, fusion, export MKV et MP4", async () =>
+            {
+                var srt1 = Path.Combine(work, "sub1.srt");
+                File.WriteAllText(srt1, "1\n00:00:01,000 --> 00:00:02,000\nBonjour\n\n2\n00:00:04,000 --> 00:00:06,000\nSalut tout le monde\n\n");
+                var withSub = Path.Combine(work, "avecsub.mkv");
+                var mux = await ProcessRunner.RunAsync(ff!.FfmpegPath, new[] { "-y", "-v", "error", "-i", a, "-i", srt1, "-map", "0", "-map", "1", "-c", "copy", "-c:s", "srt", "-metadata:s:s:0", "language=fra", withSub });
+                Check(mux.ExitCode == 0, "mux sous-titres : " + mux.StdErr);
+                var src = await MediaProbe.ProbeAsync(ff, withSub);
+                var st = src.Streams.FirstOrDefault(x => x.Kind == TrackKind.Subtitle);
+                Check(st != null && st.Codec == "subrip" && st.Language == "fra", "flux sous-titres détecté");
+                Check(src.InfoLines.Contains("Sous-titres"), "résumé du chutier");
+                // Ajout sans sélection : pas de sous-titres. Avec sélection : piste S1.
+                var p0 = new Project();
+                TimelineEditor.AddSource(p0, src, 0);
+                Check(!p0.Tracks.Any(t => t.Kind == TrackKind.Subtitle), "sous-titres non ajoutés par défaut");
+                var p1 = new Project();
+                var chosen = new HashSet<int>(src.Streams.Select(x => x.Index));
+                TimelineEditor.AddSource(p1, src, 0, chosen);
+                var sTrack = p1.Tracks.Single(t => t.Kind == TrackKind.Subtitle);
+                Check(sTrack.Name == "S1" && sTrack.Clips.Count == 1, "piste S1 créée");
+                var aOnly = new Project();
+                TimelineEditor.AddSource(aOnly, src, 0, new HashSet<int>(src.Streams.Where(x => x.Kind == TrackKind.Video).Select(x => x.Index)));
+                Check(aOnly.Tracks.All(t => t.Kind == TrackKind.Video), "choix : vidéo seule");
+                // Édition : coupe + suppression d'un morceau, comme pour les autres pistes.
+                var right = TimelineEditor.Split(p1, 3.0);
+                Check(p1.Tracks.Single(t => t.Kind == TrackKind.Subtitle).Clips.Count == 2, "la piste sous-titres se coupe");
+                Check(TimelineEditor.CanRemoveTrack(p1, sTrack), "piste S supprimable");
+                Check(TimelineEditor.RemoveTrack(p1, sTrack) == 2 && !p1.Tracks.Any(t => t.Kind == TrackKind.Subtitle), "suppression de la piste S");
+                // Export sans recompression : coupe 0–3 s puis déplacement.
+                var pj = new Project();
+                TimelineEditor.AddSource(pj, src, 0, chosen);
+                TimelineEditor.Split(pj, 5.0);
+                var sub = pj.Tracks.Single(t => t.Kind == TrackKind.Subtitle).Clips.OrderBy(c => c.TimelineStart).ToList();
+                foreach (var c in sub.Skip(1)) c.TimelineStart += 1.0; // décale la seconde partie d'1 s (trou)
+                var kf = new KeyframeLookup((s2, i) => null);
+                var o = Opts(ExportMode.Lossless, "sub_lossless.mkv");
+                var plan = ExportPlanner.Build(pj, o, kf, null, ff);
+                await RunPlan(plan);
+                var res = await MediaProbe.ProbeAsync(ff, o.OutputPath);
+                Check(res.Streams.Any(x => x.Kind == TrackKind.Subtitle), "sous-titres présents dans l'export");
+                var dump = Path.Combine(work, "dump.srt");
+                var dr = await ProcessRunner.RunAsync(ff.FfmpegPath, new[] { "-y", "-v", "error", "-i", o.OutputPath, "-map", "0:s:0", dump });
+                Check(dr.ExitCode == 0, "relecture : " + dr.StdErr);
+                var cues = SubtitleExport.ParseSrt(File.ReadAllText(dump));
+                Check(cues.Count == 3 && Math.Abs(cues[0].Start - 1.0) < 0.05 && cues[1].Text.Contains("Salut"), $"phrases conservées ({cues.Count})");
+                Check(Math.Abs(cues[1].End - 5.0) < 0.05 && Math.Abs(cues[2].Start - 6.0) < 0.05, $"phrase coupée en deux, seconde partie décalée d'1 s : {cues[1].End} / {cues[2].Start}");
+                // Export x265 en MP4 : mov_text.
+                var o2 = Opts(ExportMode.EncodeX265, "sub_enc.mp4");
+                o2.Container = ContainerFormat.Mp4; o2.X265Preset = "ultrafast"; o2.Encoder = VideoEncoder.X265Cpu;
+                var plan2 = ExportPlanner.Build(pj, o2, kf, null, ff);
+                await RunPlan(plan2);
+                var res2 = await MediaProbe.ProbeAsync(ff, o2.OutputPath);
+                Check(res2.Streams.Any(x => x.Kind == TrackKind.Subtitle && x.Codec == "mov_text") && res2.FirstVideo!.Codec == "hevc", "MP4 : HEVC + mov_text");
+                // Cadrage pur : vitesse ×2 et fusion
+                var c2 = new Clip { SourceIn = 2, TimelineStart = 10, Length = 2, Speed = 2 };
+                var mc = SubtitleExport.ClipCues(SubtitleExport.ParseSrt("1\n00:00:01,000 --> 00:00:03,000\nA\n\n2\n00:00:03,500 --> 00:00:05,000\nB\n"), c2).ToList();
+                Check(mc.Count == 2 && Math.Abs(mc[0].Start - 10) < 1e-6 && Math.Abs(mc[0].End - 10.5) < 1e-6 && Math.Abs(mc[1].Start - 10.75) < 1e-6, "découpe + vitesse des phrases");
+            });
             await Run("Détection matériel", async () =>
             {
                 var hw = await HardwareProbe.DetectAsync(ff);

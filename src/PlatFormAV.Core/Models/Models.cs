@@ -5,7 +5,7 @@ using PlatFormAV.Core.Perf;
 
 namespace PlatFormAV.Core.Models;
 
-public enum TrackKind { Video, Audio }
+public enum TrackKind { Video, Audio, Subtitle }
 
 /// <summary>Un flux (vidéo ou audio) d'un fichier source, tel que vu par ffprobe.</summary>
 public sealed class StreamInfo
@@ -34,12 +34,18 @@ public sealed class StreamInfo
     public string Title { get; set; } = "";
     public double Duration { get; set; }
 
+    /// <summary>Sous-titres image (PGS, VobSub, DVB) : non convertibles en texte.</summary>
+    [JsonIgnore]
+    public bool IsBitmapSubtitle => Kind == TrackKind.Subtitle && Codec is "hdmv_pgs_subtitle" or "dvd_subtitle" or "dvb_subtitle" or "xsub";
+
     [JsonIgnore]
     public bool IsHdr => ColorTransfer is "smpte2084" or "arib-std-b67";
 
     [JsonIgnore]
     public string Summary => Kind == TrackKind.Video
         ? $"{Codec.ToUpperInvariant()} {Width}x{Height} {Fps.ToString("0.###", CultureInfo.InvariantCulture)} fps {BitDepth}-bit"
+        : Kind == TrackKind.Subtitle
+        ? $"{Codec.ToUpperInvariant()}" + (Language.Length > 0 ? $" [{Language}]" : "") + (Title.Length > 0 ? $" « {Title} »" : "")
         : $"{Codec.ToUpperInvariant()} {Channels}ch {SampleRate / 1000.0:0.#} kHz" + (Language.Length > 0 ? $" [{Language}]" : "");
 }
 
@@ -70,6 +76,8 @@ public sealed class MediaSource
             var lines = new List<string>();
             if (v.Count > 0) lines.Add("Vidéo : " + string.Join(" · ", v));
             if (a.Count > 0) lines.Add("Audio : " + string.Join(" · ", a));
+            var st = Streams.Where(s => s.Kind == TrackKind.Subtitle).Select(s => s.Summary).ToList();
+            if (st.Count > 0) lines.Add("Sous-titres : " + string.Join(" · ", st));
             return string.Join("\n", lines);
         }
     }
