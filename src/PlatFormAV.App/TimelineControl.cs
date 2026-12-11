@@ -98,9 +98,10 @@ public sealed class TimelineControl : FrameworkElement
         ViewChanged?.Invoke();
     }
 
-    public void ZoomBy(double factor, double? anchorX = null)
+    /// <summary>Zoom toujours centré sur la tête de lecture (ramenée dans la zone visible si elle en est sortie).</summary>
+    public void ZoomBy(double factor)
     {
-        var ax = anchorX ?? (ActualWidth + HeaderW) / 2;
+        var ax = Math.Clamp(TimeToX(Playhead), HeaderW + 20, Math.Max(HeaderW + 21, ActualWidth - 20));
         var t = XToTime(ax);
         var z = Math.Clamp(Zoom * factor, 1, 3000);
         SetView(z, t - (ax - HeaderW) / z);
@@ -225,7 +226,7 @@ public sealed class TimelineControl : FrameworkElement
     }
 
     private double CurrentFps() =>
-        Project.Sources.SelectMany(s => s.Streams).Where(s => s.Kind == TrackKind.Video).Select(s => s.Fps).FirstOrDefault(f => f > 0) is { } f and > 0 ? f : 25;
+        Project.Fps > 0 ? Project.Fps : Project.Sources.SelectMany(s => s.Streams).Where(s => s.Kind == TrackKind.Video).Select(s => s.Fps).FirstOrDefault(f => f > 0) is { } f and > 0 ? f : 25;
 
     private static Rect MuteRect(Row r) => new(HeaderW - 34, r.Y + 6, 22, 20);
     private static Rect DelRect(Row r) => new(HeaderW - 34, r.Y + r.H - 24, 22, 18);
@@ -387,6 +388,24 @@ public sealed class TimelineControl : FrameworkElement
         CaptureMouse();
     }
 
+    protected override void OnContextMenuOpening(ContextMenuEventArgs e)
+    {
+        var p = Mouse.GetPosition(this);
+        if (p.X < HeaderW || HitClip(p).Clip == null) e.Handled = true;
+        base.OnContextMenuOpening(e);
+    }
+
+    protected override void OnMouseRightButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseRightButtonDown(e);
+        var p = e.GetPosition(this);
+        if (p.X < HeaderW) { e.Handled = true; return; }
+        var (clip, _, _) = HitClip(p);
+        if (clip == null) { e.Handled = true; return; }   // pas de menu hors d'un clip
+        if (!Selection.Contains(clip.Id)) SelectOnly(new[] { clip.Id });
+        Focus();
+    }
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
@@ -520,7 +539,7 @@ public sealed class TimelineControl : FrameworkElement
         base.OnMouseWheel(e);
         if (Keyboard.Modifiers == ModifierKeys.Control)
         {
-            ZoomBy(Math.Pow(1.2, e.Delta / 120.0), e.GetPosition(this).X);
+            ZoomBy(Math.Pow(1.2, e.Delta / 120.0));
         }
         else
         {

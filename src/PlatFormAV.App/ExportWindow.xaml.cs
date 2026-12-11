@@ -155,7 +155,8 @@ public partial class ExportWindow : Window
             .Select(c => p.Source(c.SourceId)?.Stream(c.StreamIndex)).Where(st => st != null && st.Width > 0)
             .GroupBy(st => (st!.Width / 2 * 2, st.Height / 2 * 2)).OrderByDescending(g => (long)g.Key.Item1 * g.Key.Item2).Select(g => g.Key).ToList();
         var items = new List<SizeItem>();
-        if (used.Count > 0) items.Add(new SizeItem(0, 0, $"Automatique — plus grande vidéo ({used[0].Item1}x{used[0].Item2})"));
+        if (p.Width >= 16 && p.Height >= 16) items.Add(new SizeItem(0, 0, $"Zone de travail du projet ({p.Width}x{p.Height})"));
+        else if (used.Count > 0) items.Add(new SizeItem(0, 0, $"Automatique — plus grande vidéo ({used[0].Item1}x{used[0].Item2})"));
         else items.Add(new SizeItem(0, 0, "Automatique"));
         foreach (var (w, h) in used) items.Add(new SizeItem(w, h, $"{w} x {h}  (sur la table de montage)"));
         foreach (var (w, h, n) in new[] { (3840, 2160, "4K UHD"), (2560, 1440, "QHD"), (1920, 1080, "Full HD"), (1280, 720, "HD"), (854, 480, "480p") })

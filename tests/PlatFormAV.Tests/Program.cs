@@ -170,6 +170,22 @@ internal static class Program
             Check(ExportPlanner.FormatMismatches(p5).Count == 1, "résolutions différentes détectées");
             Check(p5.Sources[0].InfoLines.Contains("Vidéo :") && p5.Sources[0].InfoLines.Contains("Audio :"), "infos médias");
 
+            // Durée / position d'un clip, timecodes, cadence du projet
+            var p6 = new Project();
+            TimelineEditor.AddSource(p6, FakeSource("a.mkv", 10, true), 0);
+            var c6 = p6.Tracks[0].Clips[0];
+            Check(TimelineEditor.SetClipTiming(p6, c6, null, 4, out _) == TimelineEditor.TimingResult.Changed && Math.Abs(c6.Length - 4) < 1e-6, "durée réduite à 4 s");
+            Check(p6.Tracks[1].Clips[0].Length is > 3.99 and < 4.01, "clip lié raccourci aussi");
+            Check(TimelineEditor.SetClipTiming(p6, c6, 3, null, out _) == TimelineEditor.TimingResult.Changed && Math.Abs(c6.TimelineStart - 3) < 1e-6, "début décalé à 3 s");
+            TimelineEditor.SetClipTiming(p6, c6, null, 60, out var lim);
+            Check(Math.Abs(c6.Length - 10) < 1e-6 && lim.Length > 0, "durée limitée par la source");
+            Check(Fmt.TryParseTimecode("00:01:02:12", 25, out var tc) && Math.Abs(tc - 62.48) < 1e-6, "timecode hh:mm:ss:ff");
+            Check(Fmt.TryParseTimecode("1:30", 25, out tc) && Math.Abs(tc - 90) < 1e-6 && Fmt.TryParseTimecode("12,5", 25, out tc) && Math.Abs(tc - 12.5) < 1e-6, "mm:ss et secondes");
+            Check(!Fmt.TryParseTimecode("abc", 25, out _), "timecode invalide");
+            Check(Fmt.FpsRational(29.97) == "30000/1001" && Fmt.FpsRational(25) == "25", "cadence rationnelle");
+            var pj = Project.FromJson(new Project { Fps = 30, Width = 1280, Height = 720 }.ToJson());
+            Check(pj.Fps == 30 && pj.Width == 1280, "réglages projet sérialisés");
+
             // Suppression d'une source
             Check(TimelineEditor.RemoveSource(p4, p4.Sources[0].Id) == 1 && p4.Sources.Count == 0, "suppression source + clips");
             await Task.CompletedTask;
@@ -335,6 +351,18 @@ internal static class Program
                 var plan = ExportPlanner.Build(proj, Opts(ExportMode.Lossless, "ll_tr.mkv"), kf, null, ff);
                 Check(plan.Warnings.Any(w => w.Contains("ignorées")), "avertissement");
             });
+            await Run("Export x265 : zone de travail et cadence du projet", async () =>
+            {
+                var (proj, kf) = await Load(b);
+                proj.Width = 960; proj.Height = 540; proj.Fps = 30;
+                var o = Opts(ExportMode.EncodeX265, "enc_proj.mkv");
+                o.X265Preset = "ultrafast"; o.Encoder = VideoEncoder.X265Cpu; o.TenBit = false;
+                await RunPlan(ExportPlanner.Build(proj, o, kf, null, ff));
+                var res = await MediaProbe.ProbeAsync(ff, o.OutputPath);
+                var v = res.FirstVideo!;
+                Check(v.Width == 960 && v.Height == 540 && Math.Abs(v.Fps - 30) < 0.01, $"{v.Width}x{v.Height} @ {v.Fps}");
+            });
+
             await Run("Export x265 : dimensions imposées (agrandissement)", async () =>
             {
                 var (proj, kf) = await Load(b);

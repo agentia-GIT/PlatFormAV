@@ -9,7 +9,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*" MinHeight="160"/>
             <RowDefinition Height="10"/>
-            <RowDefinition Height="310" MinHeight="170"/>
+            <RowDefinition Height="360" MinHeight="220"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
@@ -25,6 +25,7 @@
                         <Run Text="PlatForm"/><Run Text="AV" Foreground="{StaticResource Accent2}"/>
                     </TextBlock>
                 </StackPanel>
+                <Button DockPanel.Dock="Right" x:Name="ProjectBtn" Content="Projet…" Style="{StaticResource GhostBtn}" ToolTip="Réglages du projet : cadence (fps) et dimensions de la zone de travail vidéo" Click="OnProjectSettings"/>
                 <Button DockPanel.Dock="Right" x:Name="SettingsBtn" Content="⚙" FontSize="17" Padding="10,2" ToolTip="Paramètres (matériel, export, mises à jour)" Click="OnSettings"/>
                 <Button DockPanel.Dock="Right" x:Name="ExportBtn" Content="Exporter…" Style="{StaticResource PrimaryBtn}" Padding="18,7" ToolTip="Exporter (Ctrl+E)" Click="OnExport"/>
                 <WrapPanel VerticalAlignment="Center">
@@ -40,15 +41,7 @@
                     <Button Style="{StaticResource GhostBtn}" Content="Supprimer + combler" ToolTip="Supprimer et refermer le vide (Maj+Suppr)" Click="OnRippleDelete"/>
                     <Button Style="{StaticResource GhostBtn}" Content="Lier / délier" ToolTip="Lier ou délier les clips sélectionnés (vidéo + audio d'une même source)" Click="OnToggleLink"/>
                     <Border Width="1" Background="{StaticResource Border2}" Margin="8,4"/>
-                    <Button Style="{StaticResource GhostBtn}" Content="+ Vidéo" ToolTip="Ajouter une piste vidéo" Click="OnAddVideoTrack"/>
-                    <Button Style="{StaticResource GhostBtn}" Content="+ Audio" ToolTip="Ajouter une piste audio" Click="OnAddAudioTrack"/>
                     <Button Style="{StaticResource GhostBtn}" Content="Gain…" ToolTip="Gain (dB) du clip audio sélectionné (nécessite un export x265)" Click="OnGain"/>
-                    <Border Width="1" Background="{StaticResource Border2}" Margin="8,4"/>
-                    <ToggleButton x:Name="SnapEdgesBtn" Style="{StaticResource ToggleBtn}" Content="Aimant" IsChecked="True" ToolTip="Aimanter aux bords des clips et à la tête de lecture" Click="OnSnapToggle"/>
-                    <ToggleButton x:Name="SnapKeyBtn" Style="{StaticResource ToggleBtn}" Content="Images clés" IsChecked="True" ToolTip="Aimanter les coupes vidéo aux images clés (indispensable pour couper sans recompression)" Click="OnSnapToggle"/>
-                    <Button Style="{StaticResource GhostBtn}" Content="–" MinWidth="34" ToolTip="Zoom arrière (-)" Click="OnZoomOut"/>
-                    <Button Style="{StaticResource GhostBtn}" Content="+" MinWidth="34" ToolTip="Zoom avant (+)" Click="OnZoomIn"/>
-                    <Button Style="{StaticResource GhostBtn}" Content="Ajuster" ToolTip="Afficher tout le projet" Click="OnFit"/>
                 </WrapPanel>
             </DockPanel>
         </Border>
@@ -135,13 +128,64 @@
         <Border Grid.Row="3" Style="{StaticResource Card}" ClipToBounds="True" Background="#0D1017">
             <Grid>
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="Transparent">
-                    <local:TimelineControl x:Name="Timeline"/>
+
+                <!-- Gestion des pistes + aimant + zoom -->
+                <Border Grid.Row="0" BorderBrush="{StaticResource Border}" BorderThickness="0,0,0,1" Padding="8,5">
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button Style="{StaticResource GhostBtn}" Content="–" MinWidth="34" ToolTip="Zoom arrière (-), centré sur la tête de lecture" Click="OnZoomOut"/>
+                            <Button Style="{StaticResource GhostBtn}" Content="+" MinWidth="34" ToolTip="Zoom avant (+), centré sur la tête de lecture" Click="OnZoomIn"/>
+                            <Button Style="{StaticResource GhostBtn}" Content="Ajuster" ToolTip="Afficher tout le projet" Click="OnFit"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="PISTES" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" Margin="4,0,8,0"/>
+                            <Button Style="{StaticResource GhostBtn}" Content="+ Vidéo" ToolTip="Ajouter une piste vidéo" Click="OnAddVideoTrack"/>
+                            <Button Style="{StaticResource GhostBtn}" Content="+ Audio" ToolTip="Ajouter une piste audio" Click="OnAddAudioTrack"/>
+                            <Border Width="1" Background="{StaticResource Border2}" Margin="8,4"/>
+                            <ToggleButton x:Name="SnapEdgesBtn" Style="{StaticResource ToggleBtn}" Content="Aimant" IsChecked="True" ToolTip="Aimanter aux bords des clips et à la tête de lecture" Click="OnSnapToggle"/>
+                            <ToggleButton x:Name="SnapKeyBtn" Style="{StaticResource ToggleBtn}" Content="Images clés" IsChecked="True" ToolTip="Aimanter les coupes vidéo aux images clés (indispensable pour couper sans recompression)" Click="OnSnapToggle"/>
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+
+                <!-- Inspecteur du clip sélectionné -->
+                <Border Grid.Row="1" BorderBrush="{StaticResource Border}" BorderThickness="0,0,0,1" Padding="10,5" Background="#10141D">
+                    <DockPanel x:Name="InspPanel" IsEnabled="False">
+                        <TextBlock x:Name="InspName" DockPanel.Dock="Left" Width="300" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                   Foreground="{StaticResource Muted}" Text="Aucun clip sélectionné — cliquez un morceau de la table de montage"/>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="Début" VerticalAlignment="Center" Foreground="{StaticResource Muted}" Margin="0,0,6,0"/>
+                            <TextBox x:Name="InspStart" Width="104" Margin="0,0,14,0" ToolTip="Position du début sur la table de montage (hh:mm:ss:ff, mm:ss ou secondes). Entrée pour valider." KeyDown="OnInspKey" LostFocus="OnInspLostFocus" Tag="start"/>
+                            <TextBlock Text="Durée" VerticalAlignment="Center" Foreground="{StaticResource Muted}" Margin="0,0,6,0"/>
+                            <TextBox x:Name="InspLen" Width="104" Margin="0,0,14,0" ToolTip="Durée du morceau. La fin du clip est rognée ou prolongée (dans la limite de la source). Entrée pour valider." KeyDown="OnInspKey" LostFocus="OnInspLostFocus" Tag="len"/>
+                            <TextBlock Text="Fin" VerticalAlignment="Center" Foreground="{StaticResource Muted}" Margin="0,0,6,0"/>
+                            <TextBox x:Name="InspEnd" Width="104" ToolTip="Position de la fin. Entrée pour valider." KeyDown="OnInspKey" LostFocus="OnInspLostFocus" Tag="end"/>
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+
+                <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="Transparent">
+                    <local:TimelineControl x:Name="Timeline">
+                        <local:TimelineControl.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="Durée / position…" Click="OnInspectDuration"/>
+                                <MenuItem Header="Couper à la tête de lecture" InputGestureText="S" Click="OnSplit"/>
+                                <Separator/>
+                                <MenuItem Header="Supprimer" InputGestureText="Suppr" Click="OnDelete"/>
+                                <MenuItem Header="Supprimer + combler" InputGestureText="Maj+Suppr" Click="OnRippleDelete"/>
+                                <Separator/>
+                                <MenuItem Header="Lier / délier" Click="OnToggleLink"/>
+                                <MenuItem Header="Gain audio…" Click="OnGain"/>
+                            </ContextMenu>
+                        </local:TimelineControl.ContextMenu>
+                    </local:TimelineControl>
                 </ScrollViewer>
-                <ScrollBar Grid.Row="1" x:Name="HScroll" Orientation="Horizontal" Margin="128,0,0,2" Minimum="0" Maximum="100" SmallChange="1" LargeChange="10" ValueChanged="OnHScroll"/>
+                <ScrollBar Grid.Row="3" x:Name="HScroll" Orientation="Horizontal" Margin="128,0,0,2" Minimum="0" Maximum="100" SmallChange="1" LargeChange="10" ValueChanged="OnHScroll"/>
             </Grid>
         </Border>
 

@@ -131,6 +131,11 @@ public sealed class Project
     public string Name { get; set; } = "Sans titre";
     /// <summary>Mode de travail : vrai = export avec recompression (x265), qui autorise la composition et le redimensionnement des pistes vidéo.</summary>
     public bool Recompress { get; set; }
+    /// <summary>Cadence du projet (0 = celle de la première vidéo). Sert à la grille de la timeline, à l'aperçu et à l'export x265.</summary>
+    public double Fps { get; set; }
+    /// <summary>Zone de travail vidéo (0 = la plus grande vidéo). Sert au retour écran et à l'export x265.</summary>
+    public int Width { get; set; }
+    public int Height { get; set; }
     public List<MediaSource> Sources { get; set; } = new();
     public List<Track> Tracks { get; set; } = new();
 
@@ -157,6 +162,9 @@ public sealed class Project
     {
         Name = other.Name;
         Recompress = other.Recompress;
+        Fps = other.Fps;
+        Width = other.Width;
+        Height = other.Height;
         Sources = other.Sources;
         Tracks = other.Tracks;
     }

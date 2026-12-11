@@ -58,7 +58,7 @@ public partial class MainWindow : Window
         Timeline.EditCommitted += () => { MarkDirty(); AfterEdit(); };
         Timeline.TrackRemoveRequested += OnTrackRemove;
         Timeline.PlayheadMoved += _ => { UpdateTime(); SchedulePreview(); };
-        Timeline.SelectionChanged += () => { UpdateStatus(); SyncStageSelection(); };
+        Timeline.SelectionChanged += () => { UpdateStatus(); SyncStageSelection(); UpdateInspector(); };
         Stage.Project = Project;
         Stage.TransformBegin += () => AppState.Undo.Capture(Project);
         Stage.TransformChanged += () => { MarkDirty(); var c = Stage.SelectedClipId == null ? null : Project.FindClip(Stage.SelectedClipId); if (c != null) SetStatus($"{c.Name} · position {c.PosX:P0} / {c.PosY:P0} · taille {c.Scale:P0}"); };
@@ -281,6 +281,7 @@ public partial class MainWindow : Window
         Timeline.Refresh();
         SyncScrollBar();
         UpdateStatus();
+        UpdateInspector();
         UpdateTime();
         SchedulePreview();
         UndoBtn.IsEnabled = AppState.Undo.CanUndo;
@@ -420,6 +421,83 @@ public partial class MainWindow : Window
         AfterEdit();
     }
 
+    // ───────────────────────── Inspecteur du clip ─────────────────────────
+
+    private string? _inspClip;
+    private bool _inspBusy;
+
+    private void UpdateInspector()
+    {
+        _inspBusy = true;
+        try
+        {
+            var clips = Timeline.Selection.Select(id => Project.FindClip(id)).Where(c => c != null).Select(c => c!).ToList();
+            var c = clips.FirstOrDefault();
+            _inspClip = c?.Id;
+            InspPanel.IsEnabled = c != null;
+            if (c == null)
+            {
+                InspName.Text = "Aucun clip sélectionné — cliquez un morceau de la table de montage";
+                InspStart.Text = InspLen.Text = InspEnd.Text = "";
+                return;
+            }
+            var track = Project.TrackOf(c);
+            InspName.Text = $"{c.Name}  ·  {track?.Name}" + (clips.Count > 1 ? $"  (+{clips.Count - 1} autre(s))" : "");
+            InspName.Foreground = (System.Windows.Media.Brush)FindResource("Fg");
+            var fps = Fps();
+            if (!InspStart.IsKeyboardFocused) InspStart.Text = Fmt.Timecode(c.TimelineStart, fps);
+            if (!InspLen.IsKeyboardFocused) InspLen.Text = Fmt.Timecode(c.Length, fps);
+            if (!InspEnd.IsKeyboardFocused) InspEnd.Text = Fmt.Timecode(c.End, fps);
+        }
+        finally { _inspBusy = false; }
+    }
+
+    private void OnInspKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter) { CommitInspector((TextBox)sender); e.Handled = true; Keyboard.ClearFocus(); Timeline.Focus(); }
+        else if (e.Key == Key.Escape) { UpdateInspector(); e.Handled = true; Timeline.Focus(); }
+    }
+
+    private void OnInspLostFocus(object sender, RoutedEventArgs e) { if (!_inspBusy) CommitInspector((TextBox)sender); }
+
+    private void OnInspectDuration(object sender, RoutedEventArgs e) { InspLen.Focus(); InspLen.SelectAll(); }
+
+    private void CommitInspector(TextBox box)
+    {
+        var c = Project.FindClip(_inspClip ?? "");
+        if (c == null || _inspBusy) return;
+        var fps = Fps();
+        var tag = (string)box.Tag;
+        var current = tag == "start" ? c.TimelineStart : tag == "len" ? c.Length : c.End;
+        if (!Fmt.TryParseTimecode(box.Text, fps, out var v)) { SetStatus("Valeur invalide : saisissez hh:mm:ss:ff, mm:ss ou un nombre de secondes."); UpdateInspector(); return; }
+        if (Math.Abs(v - current) < 1e-4) { UpdateInspector(); return; }
+        double? start = tag == "start" ? v : null;
+        double? len = tag == "len" ? v : tag == "end" ? v - c.TimelineStart : null;
+        if (len is <= 0) { SetStatus("La fin doit être après le début."); UpdateInspector(); return; }
+        AppState.Undo.Capture(Project);
+        var r = TimelineEditor.SetClipTiming(Project, c, start, len, out var msg);
+        if (r != TimelineEditor.TimingResult.Changed) AppState.Undo.DropLast();
+        else MarkDirty();
+        AfterEdit();
+        SetStatus(r == TimelineEditor.TimingResult.Changed ? (msg.Length > 0 ? msg : $"Clip : début {Fmt.Timecode(c.TimelineStart, fps)}, durée {Fmt.Timecode(c.Length, fps)}.") : msg);
+    }
+
+    // ───────────────────────── Réglages du projet ─────────────────────────
+
+    private void OnProjectSettings(object sender, RoutedEventArgs e)
+    {
+        var dlg = new ProjectSettingsWindow(Project) { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+        AppState.Undo.Capture(Project);
+        Project.Fps = dlg.Fps;
+        Project.Width = dlg.CanvasW;
+        Project.Height = dlg.CanvasH;
+        MarkDirty();
+        AfterEdit();
+        SetStatus($"Projet : {(Project.Fps > 0 ? Project.Fps.ToString("0.###", CultureInfo.InvariantCulture) + " fps" : "cadence automatique")} · " +
+                  (Project.Width > 0 ? $"zone de travail {Project.Width}x{Project.Height}" : "zone de travail automatique"));
+    }
+
     private void OnSnapToggle(object sender, RoutedEventArgs e)
     {
         Timeline.SnapEdges = SnapEdgesBtn.IsChecked == true;
@@ -456,6 +534,7 @@ public partial class MainWindow : Window
 
     private double Fps()
     {
+        if (Project.Fps > 0) return Project.Fps;
         var (clip, src) = TopVideoAt(Timeline.Playhead);
         var s = clip != null ? src?.Stream(clip.StreamIndex) : Project.Sources.SelectMany(x => x.Streams).FirstOrDefault(x => x.Kind == TrackKind.Video);
         return s is { Fps: > 0 } ? s.Fps : 25;
@@ -542,6 +621,7 @@ public partial class MainWindow : Window
 
     private (double w, double h) CanvasSize()
     {
+        if (Project.Width >= 16 && Project.Height >= 16) return (Project.Width, Project.Height);
         StreamInfo? best = null;
         foreach (var c in Project.Tracks.Where(t => t.Kind == TrackKind.Video).SelectMany(t => t.Clips))
         {

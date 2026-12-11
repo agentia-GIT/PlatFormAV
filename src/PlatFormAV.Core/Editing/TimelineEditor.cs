@@ -215,6 +215,33 @@ public static class TimelineEditor
         return true;
     }
 
+    public enum TimingResult { Changed, Unchanged, Refused }
+
+    /// <summary>
+    /// Fixe le début et/ou la durée d'un clip (et de ses clips liés). La durée est limitée par la source et par le clip suivant ;
+    /// le déplacement est refusé s'il chevauche un autre clip.
+    /// </summary>
+    public static TimingResult SetClipTiming(Project p, Clip clip, double? start, double? length, out string message)
+    {
+        message = "";
+        var changed = false;
+        if (start.HasValue && Math.Abs(start.Value - clip.TimelineStart) > 1e-4)
+        {
+            if (!Move(p, new[] { clip.Id }, Math.Max(0, start.Value) - clip.TimelineStart))
+            { message = "Déplacement impossible : il chevaucherait un autre clip."; return TimingResult.Refused; }
+            changed = true;
+        }
+        if (length.HasValue && Math.Abs(length.Value - clip.Length) > 1e-4)
+        {
+            var want = Math.Max(MinClipLength, length.Value);
+            if (!Trim(p, clip.Id, TrimEdge.End, clip.TimelineStart + want))
+            { if (!changed) { message = "Durée impossible : limite de la source atteinte ou clip suivant."; return TimingResult.Refused; } }
+            else changed = true;
+            if (Math.Abs(clip.Length - want) > 1e-3) message = $"Durée limitée à {clip.Length:0.###} s (source ou clip suivant).";
+        }
+        return changed ? TimingResult.Changed : TimingResult.Unchanged;
+    }
+
     /// <summary>Retire une source du projet et tous les clips qui en dépendent. Retourne le nombre de clips supprimés.</summary>
     public static int RemoveSource(Project p, string sourceId)
     {

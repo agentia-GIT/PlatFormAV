@@ -395,6 +395,7 @@ public static class ExportPlanner
             refVideo ??= new StreamInfo { Width = 1920, Height = 1080, FpsText = "25/1", Fps = 25 };
             W = refVideo.Width / 2 * 2;
             H = refVideo.Height / 2 * 2;
+            if (project.Width >= 16 && project.Height >= 16) { W = project.Width / 2 * 2; H = project.Height / 2 * 2; }
             if (o.OutWidth >= 16 && o.OutHeight >= 16) { W = o.OutWidth / 2 * 2; H = o.OutHeight / 2 * 2; }
             foreach (var c in vClips)
             {
@@ -407,6 +408,7 @@ public static class ExportPlanner
                     plan.Notes.Add($"« {c.Name} » : format d'image différent, bandes noires ajoutées (homothétie conservée).");
             }
             fpsText = refVideo.FpsText.Length > 0 ? refVideo.FpsText : "25";
+            if (project.Fps > 0) fpsText = Fmt.FpsRational(project.Fps);
             var pixFilter = o.TenBit || refVideo.IsHdr ? "yuv420p10le" : "yuv420p";
             var overlayFmt = pixFilter == "yuv420p10le" ? "yuv420p10" : "yuv420";
 

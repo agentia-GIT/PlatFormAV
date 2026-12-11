@@ -129,6 +129,34 @@ public static class Fmt
 {
     public static string Sec(double s) => s.ToString("0.######", CultureInfo.InvariantCulture);
 
+    /// <summary>Cadence rationnelle exacte pour ffmpeg (23.976 → 24000/1001, 29.97 → 30000/1001, 59.94 → 60000/1001).</summary>
+    public static string FpsRational(double fps)
+    {
+        foreach (var (v, r) in new[] { (23.976, "24000/1001"), (29.97, "30000/1001"), (47.952, "48000/1001"), (59.94, "60000/1001"), (119.88, "120000/1001") })
+            if (Math.Abs(fps - v) < 0.005) return r;
+        return Math.Abs(fps - Math.Round(fps)) < 1e-6 ? ((int)Math.Round(fps)).ToString(CultureInfo.InvariantCulture) : fps.ToString("0.###", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Lit « hh:mm:ss:ff », « mm:ss », « hh:mm:ss.mmm » ou un nombre de secondes.</summary>
+    public static bool TryParseTimecode(string text, double fps, out double seconds)
+    {
+        seconds = 0;
+        text = text.Trim().Replace(',', '.');
+        if (text.Length == 0) return false;
+        if (!text.Contains(':')) return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out seconds) && seconds >= 0;
+        var parts = text.Split(':');
+        if (parts.Length > 4) return false;
+        var nums = new double[parts.Length];
+        for (var i = 0; i < parts.Length; i++)
+            if (!double.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out nums[i]) || nums[i] < 0) return false;
+        double h = 0, m = 0, sec = 0, f = 0;
+        if (parts.Length == 4) { h = nums[0]; m = nums[1]; sec = nums[2]; f = nums[3]; }
+        else if (parts.Length == 3) { h = nums[0]; m = nums[1]; sec = nums[2]; }
+        else { m = nums[0]; sec = nums[1]; }
+        seconds = h * 3600 + m * 60 + sec + (parts.Length == 4 ? f / (fps > 0 ? fps : 25) : 0);
+        return true;
+    }
+
     public static string Timecode(double seconds, double fps = 25)
     {
         if (seconds < 0) seconds = 0;
