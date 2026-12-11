@@ -26,6 +26,12 @@ public sealed class ExportOptions
     public bool TwoPass { get; set; }
     public bool AudioCopyWhenPossible { get; set; } = true;
     public string AudioCodec { get; set; } = "auto";
+    /// <summary>Disposition audio de sortie : auto (plus grand nombre de canaux de la piste), mono, stereo, 5.1, 7.1.</summary>
+    public string AudioChannels { get; set; } = "auto";
+    /// <summary>Fréquence d'échantillonnage de sortie (0 = la plus élevée de la piste).</summary>
+    public int AudioSampleRate { get; set; }
+    /// <summary>Upmix : renforce le canal central (voix, dialogues).</summary>
+    public bool DialogBoost { get; set; } = true;
     public int Threads { get; set; }
     public string HwDecode { get; set; } = "auto";
     public int HwDecodeMaxInputs { get; set; } = 6;
@@ -493,14 +499,27 @@ public static class ExportPlanner
             var clips = t.Clips.OrderBy(c => c.TimelineStart).ToList();
             var firstSrc = project.Source(clips[0].SourceId)!;
             var firstSt = firstSrc.Stream(clips[0].StreamIndex);
-            var ch = firstSt?.Channels > 0 ? firstSt.Channels : 2;
-            var sr = firstSt?.SampleRate > 0 ? firstSt.SampleRate : 48000;
+            int ChOf(Clip c) { var st = project.Source(c.SourceId)?.Stream(c.StreamIndex); return st?.Channels > 0 ? st.Channels : 2; }
+            int SrOf(Clip c) { var st = project.Source(c.SourceId)?.Stream(c.StreamIndex); return st?.SampleRate > 0 ? st.SampleRate : 48000; }
+            var autoCh = clips.Max(ChOf);
+            var tLayout = AudioConvert.Target(o.AudioChannels, autoCh);
+            var ch = AudioConvert.Channels(tLayout);
+            var sr = o.AudioSampleRate > 0 ? o.AudioSampleRate : clips.Max(SrOf);
+            var chMismatch = clips.Any(c => ChOf(c) != ch);
+            var srMismatch = clips.Any(c => SrOf(c) != sr);
+            if (chMismatch || srMismatch)
+            {
+                var from = string.Join(" + ", clips.Select(c => AudioConvert.Describe(ChOf(c)) + " " + SrOf(c) / 1000.0 + " kHz").Distinct());
+                var up = clips.Any(c => ChOf(c) < ch && ChOf(c) <= 2 && ch >= 6);
+                plan.Notes.Add($"Piste {t.Name} : {from} → {AudioConvert.Describe(ch)} {sr / 1000.0} kHz" +
+                               (up ? (o.DialogBoost ? " (upmix : voix renforcées sur le canal central, LFE 20–120 Hz, ambiances sur les surround)." : " (upmix : centre non renforcé).") : "."));
+            }
 
             audioMeta.AddRange(new[] { $"-metadata:s:a:{aOut}", $"title={t.Name}" });
             var lang = t.Language.Length == 3 ? t.Language : firstSt?.Language ?? "";
             if (lang.Length == 3) audioMeta.AddRange(new[] { $"-metadata:s:a:{aOut}", $"language={lang}" });
 
-            var canCopy = o.AudioCopyWhenPossible && clips.Count == 1 && Math.Abs(clips[0].GainDb) < 0.001
+            var canCopy = o.AudioCopyWhenPossible && clips.Count == 1 && Math.Abs(clips[0].GainDb) < 0.001 && !chMismatch && !srMismatch
                           && firstSt != null && !(o.Container == ContainerFormat.Mp4 && (Mp4Unfriendly.Contains(firstSt.Codec) || firstSt.Codec.StartsWith("pcm_")));
             if (canCopy)
             {
@@ -529,7 +548,7 @@ public static class ExportPlanner
                 continue;
             }
 
-            var layout = LayoutFor(firstSt?.ChannelLayout ?? "", ch);
+            var layout = tLayout;
             var labels = new List<string>();
             double cursor = 0;
             int n = 0;
@@ -544,14 +563,21 @@ public static class ExportPlanner
                 var idx = AddClipInput(c, project.Source(c.SourceId)!, false);
                 var cl = $"ac{aOut}_{n++}";
                 var vol = Math.Abs(c.GainDb) > 0.001 ? $",volume={c.GainDb.ToString("0.###", CultureInfo.InvariantCulture)}dB" : "";
-                graph.Add($"[{idx}:{c.StreamIndex}]asetpts=PTS-STARTPTS,aformat=sample_rates={sr}:channel_layouts={layout}{vol}[{cl}]");
+                var cst = project.Source(c.SourceId)!.Stream(c.StreamIndex);
+                AudioConvert.AddChain(graph, $"{idx}:{c.StreamIndex}", cl, $"x{aOut}_{n}", ChOf(c), cst?.ChannelLayout ?? "", layout, SrOf(c), sr, o.DialogBoost, vol);
                 labels.Add(cl);
                 cursor = c.End;
             }
             var outLabel = $"aout{aOut}";
             graph.Add(string.Concat(labels.Select(l => $"[{l}]")) + $"concat=n={labels.Count}:v=0:a=1[{outLabel}]");
             audioMaps.AddRange(new[] { "-map", $"[{outLabel}]" });
-            audioCodecArgs.AddRange(AudioEncoderArgs(o, aOut, ch));
+            string? codecOverride = null;
+            if (ch > 6 && o.AudioCodec.ToLowerInvariant() is "ac3" or "eac3")
+            {
+                codecOverride = "flac";
+                plan.Warnings.Add($"Piste {t.Name} : AC-3 / E-AC-3 sont limités à 5.1 ; FLAC est utilisé pour {AudioConvert.Describe(ch)}.");
+            }
+            audioCodecArgs.AddRange(AudioEncoderArgs(o, aOut, ch, codecOverride));
             aOut++;
         }
 
@@ -720,16 +746,16 @@ public static class ExportPlanner
         return a;
     }
 
-    private static IEnumerable<string> AudioEncoderArgs(ExportOptions o, int idx, int channels)
+    private static IEnumerable<string> AudioEncoderArgs(ExportOptions o, int idx, int channels, string? codecOverride = null)
     {
-        var codec = o.AudioCodec.ToLowerInvariant();
+        var codec = (codecOverride ?? o.AudioCodec).ToLowerInvariant();
         if (codec == "auto") codec = o.Container == ContainerFormat.Mkv ? "flac" : "aac";
         var i = idx.ToString(CultureInfo.InvariantCulture);
         switch (codec)
         {
             case "ac3": return new[] { $"-c:a:{i}", "ac3", $"-b:a:{i}", channels > 2 ? "640k" : "448k" };
             case "eac3": return new[] { $"-c:a:{i}", "eac3", $"-b:a:{i}", channels > 2 ? "768k" : "384k" };
-            case "aac": return new[] { $"-c:a:{i}", "aac", $"-b:a:{i}", channels > 2 ? "512k" : "320k" };
+            case "aac": return new[] { $"-c:a:{i}", "aac", $"-b:a:{i}", channels > 6 ? "768k" : channels > 2 ? "512k" : "320k" };
             default: return new[] { $"-c:a:{i}", "flac", $"-compression_level:a:{i}", "8" };
         }
     }

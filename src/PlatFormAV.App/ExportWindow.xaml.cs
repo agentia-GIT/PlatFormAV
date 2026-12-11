@@ -76,6 +76,10 @@ public partial class ExportWindow : Window
         Row(_encPanel, "Contrôle du débit", _rate);
         FillSizes();
         Row(_encPanel, "Dimensions de sortie", _size, "Les vidéos sont ajustées à ces dimensions en gardant leurs proportions : bandes noires si elles sont plus petites ou d'un autre format, réduction si plus grandes.");
+        FillAudio();
+        Row(_encPanel, "Audio de sortie", _achan, "Les pistes mono/stéréo sont réellement converties : voix renforcées sur le canal central, LFE 20–120 Hz, ambiances sur les surround. Un format multicanal vers stéréo est mixé avec le centre favorisé.");
+        Row(_encPanel, "Fréquence audio", _asr, "Rééchantillonnage Lanczos/swr haute précision (cutoff 0,97).");
+        Row(_encPanel, "Voix", _voice);
         Row(_encPanel, "Facteur de débit (≥ 1)", _factor, "Débit cible = débit vidéo de la source × facteur.");
         Row(_encPanel, "CRF / CQ", _crf);
         var checks = new WrapPanel();
@@ -101,6 +105,42 @@ public partial class ExportWindow : Window
     }
 
     private readonly ComboBox _size = new() { MinWidth = 300, HorizontalAlignment = HorizontalAlignment.Left };
+
+    private readonly ComboBox _achan = new() { MinWidth = 300, HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly ComboBox _asr = new() { MinWidth = 300, HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly CheckBox _voice = new() { Content = "Renforcer les voix (canal central) à l'upmix", IsChecked = true, VerticalAlignment = VerticalAlignment.Center };
+
+    private sealed record AudioItem(string Key, int Value, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    /// <summary>Formats audio présents sur la table de montage, puis dispositions et fréquences usuelles.</summary>
+    private void FillAudio()
+    {
+        var p = AppState.Project;
+        var st = p.AllClips.Where(c => p.TrackOf(c)?.Kind == TrackKind.Audio)
+            .Select(c => p.Source(c.SourceId)?.Stream(c.StreamIndex)).Where(x => x != null && x.Channels > 0).Select(x => x!).ToList();
+        var chans = st.Select(x => x.Channels).Distinct().OrderByDescending(x => x).ToList();
+        var items = new List<AudioItem>
+        {
+            new("auto", 0, chans.Count > 0 ? $"Automatique — par piste, le plus de canaux ({AudioConvert.Describe(chans[0])})" : "Automatique"),
+        };
+        var seen = new HashSet<string>();
+        void Add(string key, string label) { if (seen.Add(key)) items.Add(new AudioItem(key, 0, label)); }
+        foreach (var c in chans) Add(AudioConvert.Target("auto", c), $"{AudioConvert.Describe(c)}  (sur la table de montage)");
+        Add("stereo", "Stéréo 2.0"); Add(AudioConvert.L51, "5.1 (AC-3 : L R C LFE Ls Rs)"); Add(AudioConvert.L71, "7.1"); Add("mono", "Mono");
+        // Les clés internes : 5.1(side) ↔ "5.1"
+        _achan.ItemsSource = items;
+        _achan.SelectedIndex = 0;
+
+        var rates = st.Select(x => x.SampleRate).Where(r => r > 0).Distinct().OrderByDescending(r => r).ToList();
+        var ri = new List<AudioItem> { new("", 0, rates.Count > 0 ? $"Automatique — la plus élevée ({rates[0] / 1000.0:0.#} kHz)" : "Automatique") };
+        foreach (var r in rates) ri.Add(new AudioItem("", r, $"{r / 1000.0:0.#} kHz  (sur la table de montage)"));
+        foreach (var r in new[] { 96000, 48000, 44100 }) if (!rates.Contains(r)) ri.Add(new AudioItem("", r, $"{r / 1000.0:0.#} kHz"));
+        _asr.ItemsSource = ri;
+        _asr.SelectedIndex = 0;
+    }
 
     private sealed record SizeItem(int W, int H, string Label)
     {
@@ -162,6 +202,9 @@ public partial class ExportWindow : Window
         o.RateMode = Value<RateMode>(_rate);
         o.BitrateFactor = Math.Clamp(Dbl(_factor, 1.05), 1.0, 4.0);
         o.Crf = Math.Clamp(Int(_crf, 16), 0, 51);
+        if (_achan.SelectedItem is AudioItem ai) o.AudioChannels = ai.Key == AudioConvert.L51 ? "5.1" : ai.Key == AudioConvert.L71 ? "7.1" : ai.Key;
+        if (_asr.SelectedItem is AudioItem ri) o.AudioSampleRate = ri.Value;
+        o.DialogBoost = _voice.IsChecked == true;
         if (_size.SelectedItem is SizeItem si) { o.OutWidth = si.W; o.OutHeight = si.H; }
         o.TenBit = _tenBit.IsChecked == true;
         o.TwoPass = _twoPass.IsChecked == true;

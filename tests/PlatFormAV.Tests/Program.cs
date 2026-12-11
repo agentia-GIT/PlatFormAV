@@ -347,6 +347,34 @@ internal static class Program
                 Check(res.FirstVideo!.Width == 1280 && res.FirstVideo.Height == 720, $"taille 1280x720 (obtenu {res.FirstVideo.Width}x{res.FirstVideo.Height})");
             });
 
+            foreach (var (tgt, nch, srcName) in new[] { ("5.1", 6, "stéréo"), ("7.1", 8, "mono"), ("stereo", 2, "5.1") })
+            {
+                await Run($"Audio : {srcName} → {tgt} (vraie conversion)", async () =>
+                {
+                    var input = a;
+                    if (srcName == "mono") { input = Path.Combine(work, "mono.mkv"); await Conv(a, input, "-ac", "1"); }
+                    if (srcName == "5.1") { input = Path.Combine(work, "s51.mkv"); await Conv(a, input, "-af", "pan=5.1(side)|FL=c0|FR=c1|FC=c0|LFE=c0|SL=c0|SR=c1", "-c:a", "flac"); }
+                    var (proj, kf) = await Load(input);
+                    var o = Opts(ExportMode.EncodeX265, $"aud_{tgt}.mkv");
+                    o.X265Preset = "ultrafast"; o.Encoder = VideoEncoder.X265Cpu; o.TenBit = false; o.AudioChannels = tgt; o.AudioSampleRate = 44100;
+                    var plan = ExportPlanner.Build(proj, o, kf, null, ff);
+                    Check(plan.Notes.Any(x => x.Contains("→")), "conversion signalée");
+                    await RunPlan(plan);
+                    var res = await MediaProbe.ProbeAsync(ff, o.OutputPath);
+                    var au = res.Streams.First(x => x.Kind == TrackKind.Audio);
+                    Check(au.Channels == nch && au.SampleRate == 44100, $"{tgt} : {au.Channels} canaux {au.SampleRate} Hz");
+                    if (nch >= 6)
+                    {
+                        var fc = await MeanVolume(o.OutputPath, "c2");
+                        var lfe = await MeanVolume(o.OutputPath, "c3");
+                        var sl = await MeanVolume(o.OutputPath, nch == 8 ? "c6" : "c4");
+                        Check(fc > -50, $"centre non vide ({fc} dB)");
+                        Check(lfe < fc - 6, $"LFE filtré ({lfe} dB) < centre ({fc} dB)");
+                        Console.WriteLine($"        FC {fc} dB · LFE {lfe} dB · SL {sl} dB");
+                    }
+                });
+            }
+
             await Run("Export x265 : deux passes", async () =>
             {
                 var (proj, kf) = await Load(b);
@@ -446,6 +474,23 @@ internal static class Program
             "-c:a", "aac", "-b:a", "128k", "-ac", "2", path,
         });
         if (r.ExitCode != 0) throw new Exception("génération média : " + r.StdErr);
+    }
+
+    static async Task Conv(string src, string dst, params string[] args)
+    {
+        var all = new List<string> { "-y", "-v", "error", "-i", src, "-c:v", "copy" };
+        all.AddRange(args);
+        if (!args.Contains("-c:a")) all.AddRange(new[] { "-c:a", "aac" });
+        all.Add(dst);
+        var r = await ProcessRunner.RunAsync(ff!.FfmpegPath, all);
+        if (r.ExitCode != 0) throw new Exception("conversion : " + r.StdErr);
+    }
+
+    static async Task<double> MeanVolume(string file, string ch)
+    {
+        var r = await ProcessRunner.RunAsync(ff!.FfmpegPath, new[] { "-v", "info", "-i", file, "-af", $"pan=mono|c0={ch},volumedetect", "-vn", "-f", "null", "-" });
+        var m = System.Text.RegularExpressions.Regex.Match(r.StdErr, @"mean_volume: (-?[\d.]+|-inf)");
+        return m.Success && m.Groups[1].Value != "-inf" ? double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) : -99;
     }
 
     static async Task<int> FrameCount(string path)
