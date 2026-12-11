@@ -66,6 +66,17 @@ public static class GitHubReleases
         return ParseRelease(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
     }
 
+    public static async Task<UpdateInfo?> ByTagAsync(string repo, string tag, CancellationToken ct = default)
+    {
+        try
+        {
+            using var resp = await Http.GetAsync($"https://api.github.com/repos/{repo}/releases/tags/{tag}", ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+            return ParseRelease(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        }
+        catch (HttpRequestException) { return null; }
+    }
+
     public static UpdateInfo ParseRelease(string json)
     {
         using var doc = JsonDocument.Parse(json);
@@ -241,6 +252,15 @@ public static class FfmpegUpdater
     public const string Repo = "BtbN/FFmpeg-Builds";
     public const string AssetName = "ffmpeg-master-latest-win64-gpl.zip";
 
+    /// <summary>Archive « master-latest » si elle existe, sinon la build GPL statique 64 bits la plus récente (hors « shared »).</summary>
+    public static ReleaseAsset? PickAsset(IEnumerable<ReleaseAsset> assets)
+    {
+        var l = assets.ToList();
+        return l.FirstOrDefault(a => a.Name == AssetName)
+               ?? l.Where(a => a.Name.StartsWith("ffmpeg-", StringComparison.OrdinalIgnoreCase) && a.Name.EndsWith("-win64-gpl.zip", StringComparison.OrdinalIgnoreCase))
+                   .OrderByDescending(a => a.Name.Contains("master", StringComparison.OrdinalIgnoreCase)).ThenByDescending(a => a.Name, StringComparer.Ordinal).FirstOrDefault();
+    }
+
     private static string StampFile(string codecDir) => Path.Combine(codecDir, "version.txt");
 
     public static string? InstalledStamp(string codecDir)
@@ -251,7 +271,8 @@ public static class FfmpegUpdater
 
     public static async Task<UpdateInfo?> CheckAsync(string codecDir, bool force, CancellationToken ct = default)
     {
-        var info = await GitHubReleases.LatestAsync(Repo, ct).ConfigureAwait(false);
+        var info = await GitHubReleases.ByTagAsync(Repo, "latest", ct).ConfigureAwait(false)
+                   ?? await GitHubReleases.LatestAsync(Repo, ct).ConfigureAwait(false);
         if (info == null) return null;
         // La release « latest » de BtbN est une release glissante : on compare la date de publication.
         var stamp = InstalledStamp(codecDir);
@@ -261,8 +282,8 @@ public static class FfmpegUpdater
 
     public static async Task InstallAsync(UpdateInfo info, string codecDir, IProgress<double>? progress, CancellationToken ct = default)
     {
-        var zipAsset = info.Assets.FirstOrDefault(a => a.Name == AssetName)
-                       ?? throw new InvalidOperationException($"{AssetName} introuvable dans la release {Repo}.");
+        var zipAsset = PickAsset(info.Assets)
+                       ?? throw new InvalidOperationException($"Archive FFmpeg Windows 64 bits (GPL) introuvable dans la release {info.Tag} de {Repo}.");
         var sumAsset = info.Assets.FirstOrDefault(a => a.Name == "checksums.sha256")
                        ?? throw new InvalidOperationException("checksums.sha256 absent : installation refusée.");
 
@@ -271,7 +292,7 @@ public static class FfmpegUpdater
         try
         {
             await GitHubReleases.DownloadFileAsync(zipAsset.Url, tmpZip, progress, ct).ConfigureAwait(false);
-            var expected = GitHubReleases.ExpectedHash(await GitHubReleases.DownloadTextAsync(sumAsset.Url, ct).ConfigureAwait(false), AssetName);
+            var expected = GitHubReleases.ExpectedHash(await GitHubReleases.DownloadTextAsync(sumAsset.Url, ct).ConfigureAwait(false), zipAsset.Name);
             if (expected == null || !string.Equals(expected, GitHubReleases.Sha256Of(tmpZip), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Somme de contrôle FFmpeg invalide : archive rejetée.");
 
