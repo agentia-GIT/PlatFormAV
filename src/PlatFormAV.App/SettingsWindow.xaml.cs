@@ -82,7 +82,7 @@ public partial class SettingsWindow : Window
         Row(eb, "Threads CPU (0 = automatique)", _threads, "Nombre de threads utilisés par x265 et les filtres. 0 : FFmpeg choisit selon le processeur.");
         Row(eb, "Preset x265", _preset, "Plus lent = meilleure compression à débit égal.");
         Row(eb, "Décodage matériel", _hwDecode, "Accélère la lecture des sources (H.264/HEVC) pendant l'export.");
-        Row(eb, "Priorité du processus FFmpeg", _priority, "Priorité Windows de l'export. « Basse » garde la machine réactive pendant l'encodage ; « Haute » l'accélère.");
+        Row(eb, "Priorité du processus FFmpeg", _priority, "Priorité Windows de l'export. « Réduite » garde la machine réactive pendant l'encodage ; « Élevée » l'accélère.");
         Row(eb, "Lookahead de débit (0 = défaut)", _lookahead, "Plus haut = meilleure répartition du débit, plus de RAM.");
         Row(eb, "File d'entrée (thread_queue_size)", _queue, "Augmenter avec plus de RAM pour lisser les sources lentes.");
         Row(eb, "File de multiplexage (max_muxing_queue_size)", _mux, "Taille de la file de paquets avant écriture du fichier. À augmenter si FFmpeg signale « Too many packets buffered ».");
