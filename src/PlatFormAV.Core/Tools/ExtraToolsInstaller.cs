@@ -144,7 +144,8 @@ public static class ExtraToolsInstaller
         var html = await GitHubReleases.DownloadTextAsync(TesseractIndexUrl, ct).ConfigureAwait(false);
         var pick = PickTesseractInstaller(html) ?? throw new InvalidOperationException("Aucun installateur Tesseract trouvé sur " + TesseractIndexUrl);
         var dest = ExtraTools.TesseractDir(codecDir);
-        var tmp = Path.Combine(Path.GetTempPath(), pick.Name);
+        // Nom unique : un installateur resté ouvert par une tentative précédente verrouillerait l'ancien fichier.
+        var tmp = Path.Combine(Path.GetTempPath(), "pfav_" + Guid.NewGuid().ToString("N")[..6] + "_" + pick.Name);
         try
         {
             await GitHubReleases.DownloadFileAsync(pick.Url, tmp, new Progress<double>(p => progress?.Report(p * 0.6)), ct).ConfigureAwait(false);
@@ -162,7 +163,10 @@ public static class ExtraToolsInstaller
                 try
                 {
                     using var p = Process.Start(psi)!;
-                    await p.WaitForExitAsync(ct).ConfigureAwait(false);
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    timeout.CancelAfter(TimeSpan.FromMinutes(5));
+                    try { await p.WaitForExitAsync(timeout.Token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new InvalidOperationException("L'installateur de Tesseract ne répond pas (fenêtre d'autorisation Windows cachée ?). Fermez-le dans le Gestionnaire des tâches puis réessayez."); }
                 }
                 catch (System.ComponentModel.Win32Exception) { throw new InvalidOperationException("Installation annulée (autorisation Windows refusée)."); }
             }
