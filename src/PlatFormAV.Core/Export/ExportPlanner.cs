@@ -32,6 +32,12 @@ public sealed class ExportOptions
     public int AudioSampleRate { get; set; }
     /// <summary>Upmix : renforce le canal central (voix, dialogues).</summary>
     public bool DialogBoost { get; set; } = true;
+    /// <summary>Égalise le volume perçu (LUFS) entre les passages audio de la timeline.</summary>
+    public bool EqualizeLoudness { get; set; }
+    /// <summary>Niveau visé en LUFS (négatif) ; 0 = moyenne des passages mesurés.</summary>
+    public double LoudnessTarget { get; set; }
+    /// <summary>Volume intégré mesuré (LUFS) par id de clip audio ; rempli par l'application avant la planification.</summary>
+    public Dictionary<string, double> ClipLoudness { get; set; } = new();
     public int Threads { get; set; }
     public string HwDecode { get; set; } = "auto";
     public int HwDecodeMaxInputs { get; set; } = 6;
@@ -500,6 +506,33 @@ public static class ExportPlanner
         var audioMaps = new List<string>();
         var audioCodecArgs = new List<string>();
         var audioMeta = new List<string>();
+        // Égalisation du volume entre passages : gain = cible − volume mesuré (borné), seulement si l'écart le justifie.
+        var eqGain = new Dictionary<string, double>();
+        if (o.EqualizeLoudness)
+        {
+            var measured = aTracks.SelectMany(t => t.Clips).Where(c => o.ClipLoudness.ContainsKey(c.Id)).ToList();
+            if (measured.Count > 0)
+            {
+                var lo = measured.Min(c => o.ClipLoudness[c.Id]);
+                var hi = measured.Max(c => o.ClipLoudness[c.Id]);
+                var totalLen = measured.Sum(c => c.Length);
+                var target = o.LoudnessTarget < 0 ? o.LoudnessTarget : measured.Sum(c => o.ClipLoudness[c.Id] * c.Length) / Math.Max(1e-6, totalLen);
+                if (o.LoudnessTarget < 0 || hi - lo >= 1.5)
+                {
+                    foreach (var c in measured)
+                    {
+                        var g = Math.Clamp(target - o.ClipLoudness[c.Id], -12, 12);
+                        if (Math.Abs(g) >= 0.3) eqGain[c.Id] = g;
+                    }
+                    if (eqGain.Count > 0)
+                        plan.Notes.Add($"Volume égalisé à {target:0.#} LUFS (écart initial {hi - lo:0.#} LU) : " +
+                            string.Join(" ; ", eqGain.Select(kv => $"« {project.FindClip(kv.Key)?.Name} » {kv.Value:+0.#;-0.#} dB")) + ". Limiteur de crête à −0,5 dBFS.");
+                }
+                else plan.Notes.Add($"Volume homogène (écart {hi - lo:0.#} LU < 1,5) : aucune égalisation nécessaire.");
+            }
+        }
+        double EqOf(Clip c) => eqGain.TryGetValue(c.Id, out var g) ? g : 0;
+
         int aOut = 0;
         foreach (var t in aTracks)
         {
@@ -526,7 +559,7 @@ public static class ExportPlanner
             var lang = t.Language.Length == 3 ? t.Language : firstSt?.Language ?? "";
             if (lang.Length == 3) audioMeta.AddRange(new[] { $"-metadata:s:a:{aOut}", $"language={lang}" });
 
-            var canCopy = o.AudioCopyWhenPossible && clips.Count == 1 && Math.Abs(clips[0].GainDb) < 0.001 && !chMismatch && !srMismatch && !clips[0].HasSpeed
+            var canCopy = o.AudioCopyWhenPossible && clips.Count == 1 && Math.Abs(clips[0].GainDb) < 0.001 && Math.Abs(EqOf(clips[0])) < 0.001 && !chMismatch && !srMismatch && !clips[0].HasSpeed
                           && firstSt != null && !(o.Container == ContainerFormat.Mp4 && (Mp4Unfriendly.Contains(firstSt.Codec) || firstSt.Codec.StartsWith("pcm_")));
             if (canCopy)
             {
@@ -569,7 +602,9 @@ public static class ExportPlanner
                 }
                 var idx = AddClipInput(c, project.Source(c.SourceId)!, false);
                 var cl = $"ac{aOut}_{n++}";
-                var vol = Math.Abs(c.GainDb) > 0.001 ? $",volume={c.GainDb.ToString("0.###", CultureInfo.InvariantCulture)}dB" : "";
+                var totalGain = c.GainDb + EqOf(c);
+                var vol = Math.Abs(totalGain) > 0.001 ? $",volume={totalGain.ToString("0.###", CultureInfo.InvariantCulture)}dB" : "";
+                if (Math.Abs(EqOf(c)) > 0.001 || totalGain > 0.001) vol += ",alimiter=limit=0.94:level=disabled";
                 var cst = project.Source(c.SourceId)!.Stream(c.StreamIndex);
                 AudioConvert.AddChain(graph, $"{idx}:{c.StreamIndex}", cl, $"x{aOut}_{n}", ChOf(c), cst?.ChannelLayout ?? "", layout, SrOf(c), sr, o.DialogBoost, vol, c.Speed);
                 labels.Add(cl);

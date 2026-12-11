@@ -79,6 +79,18 @@ public partial class ExportWindow : Window
         FillAudio();
         Row(_encPanel, "Audio de sortie", _achan, "Les pistes mono/stéréo sont réellement converties : voix renforcées sur le canal central, LFE 20–120 Hz, ambiances sur les surround. Un format multicanal vers stéréo est mixé avec le centre favorisé.");
         Row(_encPanel, "Fréquence audio", _asr, "Rééchantillonnage Lanczos/swr haute précision (cutoff 0,97).");
+        _eqTarget.ItemsSource = new[]
+        {
+            new AudioItem("", 0, "Automatique — niveau moyen des passages"),
+            new AudioItem("", -14, "−14 LUFS (streaming)"),
+            new AudioItem("", -16, "−16 LUFS (web, podcast)"),
+            new AudioItem("", -23, "−23 LUFS (EBU R128, TV)"),
+        };
+        _eqTarget.SelectedIndex = 0;
+        var eqRow = new StackPanel { Orientation = Orientation.Horizontal };
+        eqRow.Children.Add(_eq);
+        eqRow.Children.Add(_eqTarget);
+        Row(_encPanel, "Volume", eqRow, "Mesure le volume perçu (EBU R128, LUFS) de chaque passage audio et corrige son gain pour qu'ils sonnent au même niveau, avec un limiteur de crête à −0,5 dBFS. Appliqué seulement si l'écart dépasse 1,5 LU (ou si un niveau cible est choisi). Gain borné à ±12 dB.");
         Row(_encPanel, "Voix", _voice, "À l'upmix mono/stéréo vers 5.1 ou 7.1 : le centre reçoit les voix et dialogues, filtrés, égalisés (présence 2,8 kHz) et légèrement compressés pour rester intelligibles. Désactivé : centre neutre.");
         Row(_encPanel, "Facteur de débit (≥ 1)", _factor, "Débit cible = débit vidéo de la source × facteur.");
         Row(_encPanel, "CRF / CQ", _crf, "Niveau de qualité en mode qualité constante : plus bas = meilleure qualité et fichier plus gros. 16–18 est visuellement transparent. Sans effet en mode « débit de la source × facteur ».");
@@ -113,6 +125,9 @@ public partial class ExportWindow : Window
 
     private readonly ComboBox _achan = new() { MinWidth = 300, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly ComboBox _asr = new() { MinWidth = 300, HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly CheckBox _eq = new() { Content = "Égaliser entre les passages", IsChecked = true, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+    private readonly ComboBox _eqTarget = new() { MinWidth = 250 };
+    private readonly Dictionary<string, double?> _loudCache = new();
     private readonly CheckBox _voice = new() { Content = "Renforcer les voix (canal central) à l'upmix", IsChecked = true, VerticalAlignment = VerticalAlignment.Center };
 
     private sealed record AudioItem(string Key, int Value, string Label)
@@ -211,6 +226,8 @@ public partial class ExportWindow : Window
         if (_achan.SelectedItem is AudioItem ai) o.AudioChannels = ai.Key == AudioConvert.L51 ? "5.1" : ai.Key == AudioConvert.L71 ? "7.1" : ai.Key;
         if (_asr.SelectedItem is AudioItem ri) o.AudioSampleRate = ri.Value;
         o.DialogBoost = _voice.IsChecked == true;
+        o.EqualizeLoudness = _eq.IsChecked == true;
+        o.LoudnessTarget = (_eqTarget.SelectedItem as AudioItem)?.Value ?? 0;
         if (_size.SelectedItem is SizeItem si) { o.OutWidth = si.W; o.OutHeight = si.H; }
         o.TenBit = _tenBit.IsChecked == true;
         o.TwoPass = _twoPass.IsChecked == true;
@@ -235,6 +252,22 @@ public partial class ExportWindow : Window
                 if (cache.ContainsKey(key)) continue;
                 Log($"Lecture des images clés de {src.FileName}…");
                 cache[key] = await AppState.KeyframesAsync(src, c.StreamIndex);
+            }
+        }
+        if (o.Mode == ExportMode.EncodeX265 && o.EqualizeLoudness)
+        {
+            foreach (var c in project.AllClips.Where(c => project.TrackOf(c)?.Kind == TrackKind.Audio))
+            {
+                var src = project.Source(c.SourceId);
+                if (src == null) continue;
+                var key = $"{src.Id}:{c.StreamIndex}:{c.SourceIn:0.###}:{c.SourceLength:0.###}";
+                if (!_loudCache.TryGetValue(key, out var lufs))
+                {
+                    Log($"Mesure du volume de « {c.Name} »…");
+                    lufs = await LoudnessAnalyzer.MeasureAsync(tools, src, c);
+                    _loudCache[key] = lufs;
+                }
+                if (lufs.HasValue) o.ClipLoudness[c.Id] = lufs.Value;
             }
         }
         try

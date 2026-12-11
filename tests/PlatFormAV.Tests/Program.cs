@@ -454,6 +454,30 @@ internal static class Program
                 Check(ExportPlanner.FormatMismatches(proj).Any(x => x.Contains("Vitesse")), "recompression proposée");
             });
 
+            await Run("Audio : égalisation du volume entre passages", async () =>
+            {
+                var quiet = Path.Combine(work, "quiet.mkv");
+                await Conv(b, quiet, "-af", "volume=-14dB");
+                var (proj, kf) = await Load(a, quiet);
+                var o = Opts(ExportMode.EncodeX265, "eq.mkv");
+                o.X265Preset = "ultrafast"; o.Encoder = VideoEncoder.X265Cpu; o.TenBit = false; o.EqualizeLoudness = true;
+                foreach (var c in proj.AllClips.Where(c => proj.TrackOf(c)?.Kind == TrackKind.Audio))
+                {
+                    var l = await LoudnessAnalyzer.MeasureAsync(ff, proj.Source(c.SourceId)!, c);
+                    Check(l.HasValue, "mesure LUFS");
+                    o.ClipLoudness[c.Id] = l!.Value;
+                }
+                var spread = o.ClipLoudness.Values.Max() - o.ClipLoudness.Values.Min();
+                Check(spread > 8, $"écart initial {spread:0.#} LU");
+                var plan = ExportPlanner.Build(proj, o, kf, null, ff);
+                Check(plan.Notes.Any(x => x.Contains("égalisé")), "égalisation signalée");
+                await RunPlan(plan);
+                var first = await MeanLufs(o.OutputPath, 1, 15);
+                var second = await MeanLufs(o.OutputPath, 22, 6);
+                Console.WriteLine($"        avant {spread:0.#} LU d'écart → après {first:0.#} / {second:0.#} LUFS");
+                Check(Math.Abs(first - second) < 2.0, $"niveaux égalisés ({first:0.#} vs {second:0.#} LUFS)");
+            });
+
             await Run("Export x265 : deux passes", async () =>
             {
                 var (proj, kf) = await Load(b);
@@ -570,6 +594,13 @@ internal static class Program
         var r = await ProcessRunner.RunAsync(ff!.FfmpegPath, new[] { "-v", "info", "-i", file, "-af", $"pan=mono|c0={ch},volumedetect", "-vn", "-f", "null", "-" });
         var m = System.Text.RegularExpressions.Regex.Match(r.StdErr, @"mean_volume: (-?[\d.]+|-inf)");
         return m.Success && m.Groups[1].Value != "-inf" ? double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) : -99;
+    }
+
+    static async Task<double> MeanLufs(string file, double start, double dur)
+    {
+        var r = await ProcessRunner.RunAsync(ff!.FfmpegPath, new[] { "-hide_banner", "-nostats", "-ss", start.ToString(CultureInfo.InvariantCulture), "-t", dur.ToString(CultureInfo.InvariantCulture), "-i", file, "-vn", "-af", "ebur128=framelog=quiet", "-f", "null", "-" });
+        var m = System.Text.RegularExpressions.Regex.Matches(r.StdErr, @"I:\s+(-?[\d.]+) LUFS");
+        return m.Count > 0 ? double.Parse(m[^1].Groups[1].Value, CultureInfo.InvariantCulture) : -99;
     }
 
     static async Task<int> FrameCount(string path)
