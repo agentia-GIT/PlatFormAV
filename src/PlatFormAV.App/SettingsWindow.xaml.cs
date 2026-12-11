@@ -79,13 +79,13 @@ public partial class SettingsWindow : Window
         var enc = Group(Root, "Encodage et ressources");
         var eb = Body(enc);
         Row(eb, "Encodeur vidéo HEVC", _encoder, "Automatique : GPU uniquement si un preset rapide est choisi, sinon x265 CPU (meilleure qualité par débit).");
-        Row(eb, "Threads CPU (0 = automatique)", _threads);
+        Row(eb, "Threads CPU (0 = automatique)", _threads, "Nombre de threads utilisés par x265 et les filtres. 0 : FFmpeg choisit selon le processeur.");
         Row(eb, "Preset x265", _preset, "Plus lent = meilleure compression à débit égal.");
         Row(eb, "Décodage matériel", _hwDecode, "Accélère la lecture des sources (H.264/HEVC) pendant l'export.");
-        Row(eb, "Priorité du processus FFmpeg", _priority);
+        Row(eb, "Priorité du processus FFmpeg", _priority, "Priorité Windows de l'export. « Basse » garde la machine réactive pendant l'encodage ; « Haute » l'accélère.");
         Row(eb, "Lookahead de débit (0 = défaut)", _lookahead, "Plus haut = meilleure répartition du débit, plus de RAM.");
         Row(eb, "File d'entrée (thread_queue_size)", _queue, "Augmenter avec plus de RAM pour lisser les sources lentes.");
-        Row(eb, "File de multiplexage (max_muxing_queue_size)", _mux);
+        Row(eb, "File de multiplexage (max_muxing_queue_size)", _mux, "Taille de la file de paquets avant écriture du fichier. À augmenter si FFmpeg signale « Too many packets buffered ».");
         Row(eb, "Clips vidéo max. en décodage matériel", _hwMax, "Chaque clip ouvre une session de décodage ; borné selon la mémoire vidéo.");
         var tempRow = new StackPanel { Orientation = Orientation.Horizontal };
         tempRow.Children.Add(_temp);
@@ -101,14 +101,14 @@ public partial class SettingsWindow : Window
         // ── Export ──
         var ex = Group(Root, "Export : valeurs par défaut");
         var xb = Body(ex);
-        Row(xb, "Conteneur", _container);
-        Row(xb, "Contrôle du débit vidéo", _rate);
+        Row(xb, "Conteneur", _container, "Conteneur par défaut des exports : MKV (tous les codecs) ou MP4 (compatibilité).");
+        Row(xb, "Contrôle du débit vidéo", _rate, "Débit de la source × facteur, ou qualité constante (CRF/CQ).");
         Row(xb, "Facteur de débit (≥ 1,00)", _factor, "Débit cible = débit vidéo de la source × facteur. 1,05 garantit un débit au moins égal à la source.");
         Row(xb, "CRF / CQ (si qualité constante)", _crf, "Plus bas = meilleure qualité. 16–18 ≈ visuellement transparent.");
         xb.Children.Add(_tenBit);
         xb.Children.Add(_twoPass);
         xb.Children.Add(_audioCopy);
-        Row(xb, "Codec audio si recompression", _audioCodec);
+        Row(xb, "Codec audio si recompression", _audioCodec, "Codec utilisé quand l'audio doit être recodé. Automatique : FLAC en MKV, AAC en MP4.");
 
         // ── Mises à jour ──
         var up = Group(Root, "Mises à jour (GitHub)");

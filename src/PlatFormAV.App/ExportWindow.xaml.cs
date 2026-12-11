@@ -68,20 +68,25 @@ public partial class ExportWindow : Window
         outRow.Children.Add(browse);
         _output.Width = double.NaN;
         outRow.Children.Add(_output);
-        Row(Form, "Fichier de sortie", outRow);
-        Row(Form, "Conteneur", _container);
+        Row(Form, "Fichier de sortie", outRow, "Chemin du fichier créé. L'extension suit le conteneur choisi. Un fichier existant est remplacé après confirmation.");
+        Row(Form, "Conteneur", _container, "MKV : accepte tous les codecs (FLAC, TrueHD, DTS, sous-titres…), recommandé. MP4 : plus compatible avec les lecteurs et téléviseurs, mais limité en audio (AAC, AC-3).");
 
-        Row(_encPanel, "Encodeur", _encoder);
-        Row(_encPanel, "Preset x265", _preset);
-        Row(_encPanel, "Contrôle du débit", _rate);
+        Row(_encPanel, "Encodeur", _encoder, "x265 (CPU) : meilleure qualité par débit, plus lent. NVENC / AMF / QSV : encodage par la carte graphique, bien plus rapide, qualité un peu inférieure à débit égal. Automatique : GPU seulement avec un preset rapide.");
+        Row(_encPanel, "Preset x265", _preset, "Compromis vitesse / compression. Plus le preset est lent (slow, slower…), meilleure est la qualité à débit égal, au prix d'un temps d'encodage plus long.");
+        Row(_encPanel, "Contrôle du débit", _rate, "Débit de la source × facteur : le débit cible suit celui de la source (jamais en dessous). Qualité constante (CRF/CQ) : la qualité est fixe, le débit varie selon la complexité de l'image.");
         FillSizes();
         Row(_encPanel, "Dimensions de sortie", _size, "Les vidéos sont ajustées à ces dimensions en gardant leurs proportions : bandes noires si elles sont plus petites ou d'un autre format, réduction si plus grandes.");
         FillAudio();
         Row(_encPanel, "Audio de sortie", _achan, "Les pistes mono/stéréo sont réellement converties : voix renforcées sur le canal central, LFE 20–120 Hz, ambiances sur les surround. Un format multicanal vers stéréo est mixé avec le centre favorisé.");
         Row(_encPanel, "Fréquence audio", _asr, "Rééchantillonnage Lanczos/swr haute précision (cutoff 0,97).");
-        Row(_encPanel, "Voix", _voice);
+        Row(_encPanel, "Voix", _voice, "À l'upmix mono/stéréo vers 5.1 ou 7.1 : le centre reçoit les voix et dialogues, filtrés, égalisés (présence 2,8 kHz) et légèrement compressés pour rester intelligibles. Désactivé : centre neutre.");
         Row(_encPanel, "Facteur de débit (≥ 1)", _factor, "Débit cible = débit vidéo de la source × facteur.");
-        Row(_encPanel, "CRF / CQ", _crf);
+        Row(_encPanel, "CRF / CQ", _crf, "Niveau de qualité en mode qualité constante : plus bas = meilleure qualité et fichier plus gros. 16–18 est visuellement transparent. Sans effet en mode « débit de la source × facteur ».");
+        _tenBit.ToolTip = "Encode en 10 bits par couche : dégradés plus fins (moins de bandes), recommandé même pour une source 8 bits. Automatique pour les sources HDR.";
+        _twoPass.ToolTip = "Encodage en deux passes (x265 CPU, débit de la source × facteur) : répartition du débit plus précise, durée presque doublée.";
+        _audioCopy.ToolTip = "Si une piste audio n'est ni coupée en plusieurs morceaux, ni modifiée (gain, vitesse, canaux, fréquence), elle est copiée telle quelle, sans perte.";
+        _lossless.ToolTip = "Copie des flux sans les recoder : qualité strictement identique et export très rapide. Les coupes reculent sur l'image clé précédente ; position, taille, vitesse et conversions sont ignorées.";
+        _encode.ToolTip = "Recode la timeline en HEVC/x265 : permet la composition des pistes vidéo, les dimensions de sortie, la vitesse et la conversion audio.";
         var checks = new WrapPanel();
         foreach (var c in new UIElement[] { _tenBit, _twoPass, _audioCopy })
         {
@@ -89,7 +94,7 @@ public partial class ExportWindow : Window
             checks.Children.Add(c);
         }
         _encPanel.Children.Add(checks);
-        Row(_encPanel, "Codec audio (si recompression)", _audioCodec);
+        Row(_encPanel, "Codec audio (si recompression)", _audioCodec, "Codec utilisé quand l'audio doit être recodé (conversion de canaux, fréquence, gain, vitesse). Automatique : FLAC sans perte en MKV, AAC en MP4. AC-3 / E-AC-3 sont limités à 5.1.");
         Form.Children.Add(_encPanel);
 
         _lossless.Checked += (_, _) => UpdateMode();

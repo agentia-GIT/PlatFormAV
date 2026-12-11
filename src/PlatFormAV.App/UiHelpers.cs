@@ -38,13 +38,15 @@ public static class UiHelpers
         var g = new Grid { Margin = new Thickness(0, 2, 0, 2) };
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(230) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var l = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 8, 0) };
+        var l = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 8, 0), Background = System.Windows.Media.Brushes.Transparent };
         Grid.SetColumn(control, 1);
         g.Children.Add(l);
         g.Children.Add(control);
         if (hint != null)
         {
-            l.ToolTip = hint;
+            l.ToolTip = new ToolTip { Content = new TextBlock { Text = hint, TextWrapping = TextWrapping.Wrap, MaxWidth = 380 } };
+            ToolTipService.SetShowDuration(l, 40000);
+            ToolTipService.SetInitialShowDelay(l, 150);
             if (control is FrameworkElement fe) fe.ToolTip = hint;
         }
         parent.Children.Add(g);
