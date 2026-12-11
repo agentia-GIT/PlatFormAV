@@ -388,7 +388,7 @@ public sealed class TimelineControl : FrameworkElement
         CaptureMouse();
     }
 
-    protected override void OnContextMenuOpening(ContextMenuEventArgs e)
+    protected override void OnContextMenuOpening(System.Windows.Controls.ContextMenuEventArgs e)
     {
         var p = Mouse.GetPosition(this);
         if (p.X < HeaderW || HitClip(p).Clip == null) e.Handled = true;
