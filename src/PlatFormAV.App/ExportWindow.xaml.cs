@@ -278,9 +278,9 @@ public partial class ExportWindow : Window
             if (mm.Count > 0)
             {
                 var r = MessageBox.Show(this,
-                    "Formats différents sur une même piste :\n\n" + string.Join("\n", mm) +
-                    "\n\nSans recompression, le passage d'une vidéo à l'autre sera altéré.\nExporter en x265 à la place ?",
-                    "Formats différents", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
+                    "Ces éléments exigent la recompression :\n\n" + string.Join("\n", mm) +
+                    "\n\nSans recompression, ils seront ignorés ou altérés.\nExporter en x265 à la place ?",
+                    "Recompression nécessaire", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
                 if (r == MessageBoxResult.Cancel) return;
                 if (r == MessageBoxResult.Yes) { _encode.IsChecked = true; o = BuildOptions(); }
             }

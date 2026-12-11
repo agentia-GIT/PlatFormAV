@@ -162,6 +162,8 @@ public static class ExportPlanner
     {
         if (tracks.Where(t => t.Kind == TrackKind.Video).SelectMany(t => t.Clips).Any(c => c.HasTransform))
             plan.Warnings.Add("Position et taille des clips vidéo ignorées : elles ne s'appliquent qu'avec recompression (export x265).");
+        foreach (var c in tracks.SelectMany(t => t.Clips).Where(c => c.HasSpeed))
+            plan.Warnings.Add($"Vitesse de « {c.Name} » (×{c.Speed:0.##}) ignorée : le ralenti et l'accélération exigent la recompression (export x265).");
         // 1. Alignement des coupes sur les images clés (vidéo) ; l'audio lié suit exactement la vidéo.
         var snapped = new Dictionary<string, (double In, double Out, double? InDts, double? OutDts)>();
         foreach (var t in tracks.Where(t => t.Kind == TrackKind.Video))
@@ -327,8 +329,10 @@ public static class ExportPlanner
         foreach (var t in project.Tracks)
         {
             var sig = t.Clips.Select(c => Signature(project.Source(c.SourceId)?.Stream(c.StreamIndex))).Distinct().ToList();
-            if (sig.Count > 1) res.Add($"{t.Name} : {string.Join("  ≠  ", sig)}");
+            if (sig.Count > 1) res.Add($"{t.Name} : formats différents — {string.Join("  ≠  ", sig)}");
         }
+        foreach (var c in project.AllClips.Where(c => c.HasSpeed).GroupBy(c => c.Name))
+            res.Add($"Vitesse modifiée : « {c.Key} » ×{c.First().Speed:0.##}");
         return res;
     }
 
@@ -370,7 +374,7 @@ public static class ExportPlanner
         int AddClipInput(Clip c, MediaSource src, bool video, double? itsOffset = null)
         {
             if (video && useHw) inputArgs.AddRange(new[] { "-hwaccel", o.HwDecode });
-            inputArgs.AddRange(new[] { "-ss", Fmt.Sec(c.SourceIn), "-t", Fmt.Sec(c.Length) });
+            inputArgs.AddRange(new[] { "-ss", Fmt.Sec(c.SourceIn), "-t", Fmt.Sec(c.SourceLength) });
             if (itsOffset is > Eps) inputArgs.AddRange(new[] { "-itsoffset", Fmt.Sec(itsOffset.Value) });
             // -thread_queue_size est refusé en entrée par FFmpeg ≥ 7 (option de muxeur) : seul -max_muxing_queue_size est utilisé.
             inputArgs.AddRange(new[] { "-i", src.Path });
@@ -429,15 +433,16 @@ public static class ExportPlanner
             string ClipChain(Clip c, int inIdx, string outLabel, double? shiftTo, bool overlayOnly = false)
             {
                 var sb = new StringBuilder();
+                var pts = c.HasSpeed ? $"setpts=(PTS-STARTPTS)/{c.Speed.ToString("0.######", CultureInfo.InvariantCulture)}" : "setpts=PTS-STARTPTS";
                 if (c.HasTransform)
                 {
                     var (w, h, _, _) = Place(c);
-                    sb.Append($"[{inIdx}:{c.StreamIndex}]setpts=PTS-STARTPTS,fps={fpsText},")
+                    sb.Append($"[{inIdx}:{c.StreamIndex}]{pts},fps={fpsText},")
                       .Append($"scale={w}:{h}:flags={ScaleFlags},setsar=1,format={pixFilter}");
                 }
                 else
                 {
-                    sb.Append($"[{inIdx}:{c.StreamIndex}]setpts=PTS-STARTPTS,fps={fpsText},")
+                    sb.Append($"[{inIdx}:{c.StreamIndex}]{pts},fps={fpsText},")
                       .Append($"scale={W}:{H}:force_original_aspect_ratio=decrease:flags={ScaleFlags},")
                       .Append($"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,format={pixFilter}");
                 }
@@ -521,7 +526,7 @@ public static class ExportPlanner
             var lang = t.Language.Length == 3 ? t.Language : firstSt?.Language ?? "";
             if (lang.Length == 3) audioMeta.AddRange(new[] { $"-metadata:s:a:{aOut}", $"language={lang}" });
 
-            var canCopy = o.AudioCopyWhenPossible && clips.Count == 1 && Math.Abs(clips[0].GainDb) < 0.001 && !chMismatch && !srMismatch
+            var canCopy = o.AudioCopyWhenPossible && clips.Count == 1 && Math.Abs(clips[0].GainDb) < 0.001 && !chMismatch && !srMismatch && !clips[0].HasSpeed
                           && firstSt != null && !(o.Container == ContainerFormat.Mp4 && (Mp4Unfriendly.Contains(firstSt.Codec) || firstSt.Codec.StartsWith("pcm_")));
             if (canCopy)
             {
@@ -566,7 +571,7 @@ public static class ExportPlanner
                 var cl = $"ac{aOut}_{n++}";
                 var vol = Math.Abs(c.GainDb) > 0.001 ? $",volume={c.GainDb.ToString("0.###", CultureInfo.InvariantCulture)}dB" : "";
                 var cst = project.Source(c.SourceId)!.Stream(c.StreamIndex);
-                AudioConvert.AddChain(graph, $"{idx}:{c.StreamIndex}", cl, $"x{aOut}_{n}", ChOf(c), cst?.ChannelLayout ?? "", layout, SrOf(c), sr, o.DialogBoost, vol);
+                AudioConvert.AddChain(graph, $"{idx}:{c.StreamIndex}", cl, $"x{aOut}_{n}", ChOf(c), cst?.ChannelLayout ?? "", layout, SrOf(c), sr, o.DialogBoost, vol, c.Speed);
                 labels.Add(cl);
                 cursor = c.End;
             }

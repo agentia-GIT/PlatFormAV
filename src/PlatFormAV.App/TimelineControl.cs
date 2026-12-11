@@ -276,7 +276,7 @@ public sealed class TimelineControl : FrameworkElement
                 if (ki != null) DrawKeyframes(dc, ki, c, rect, w);
             }
 
-            var label = c.Name + (Math.Abs(c.GainDb) > 0.001 ? $"  ({c.GainDb:+0.#;-0.#} dB)" : "");
+            var label = c.Name + (Math.Abs(c.GainDb) > 0.001 ? $"  ({c.GainDb:+0.#;-0.#} dB)" : "") + (c.HasSpeed ? $"  ×{c.Speed:0.##}" : "");
             if (rect.Width > 24)
             {
                 dc.PushClip(new RectangleGeometry(rect));
@@ -298,7 +298,7 @@ public sealed class TimelineControl : FrameworkElement
         double lastX = double.NegativeInfinity;
         for (int i = lo; i < times.Length && times[i] < c.SourceOut; i++)
         {
-            var x = TimeToX(c.TimelineStart + (times[i] - c.SourceIn));
+            var x = TimeToX(c.TlAt(times[i]));
             if (x > w) break;
             if (x < HeaderW || x - lastX < 4) continue;
             dc.DrawLine(KeyPen, new Point(x, rect.Bottom - 9), new Point(x, rect.Bottom - 1));
@@ -495,9 +495,9 @@ public sealed class TimelineControl : FrameworkElement
                     var ki = src == null ? null : Keyframes(src, clip.StreamIndex);
                     if (ki != null && ki.Times.Length > 0)
                     {
-                        var srcT = clip.SourceIn + (t - clip.TimelineStart);
+                        var srcT = clip.SrcAt(t);
                         var k = ki.Nearest(srcT);
-                        if (Math.Abs(k - srcT) <= 12 / Zoom) { t = clip.TimelineStart + (k - clip.SourceIn); _guide = t; snapped = true; }
+                        if (Math.Abs(k - srcT) <= 12 / Zoom) { t = clip.TlAt(k); _guide = t; snapped = true; }
                     }
                 }
                 if (!snapped && Fps > 0) t = Math.Round(t * Fps) / Fps;

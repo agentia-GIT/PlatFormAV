@@ -62,7 +62,7 @@ public partial class MainWindow : Window
         Stage.Project = Project;
         Stage.TransformBegin += () => AppState.Undo.Capture(Project);
         Stage.TransformChanged += () => { MarkDirty(); var c = Stage.SelectedClipId == null ? null : Project.FindClip(Stage.SelectedClipId); if (c != null) SetStatus($"{c.Name} · position {c.PosX:P0} / {c.PosY:P0} · taille {c.Scale:P0}"); };
-        Stage.TransformCommitted += () => { MarkDirty(); UndoBtn.IsEnabled = AppState.Undo.CanUndo; RedoBtn.IsEnabled = AppState.Undo.CanRedo; };
+        Stage.TransformCommitted += () => MarkDirty();
         Stage.ClipPicked += id => Timeline.SelectOnly(new[] { id });
         Stage.LockedEditAttempt += () => SetStatus("Activez « Recompression » (sous l'aperçu) pour déplacer ou redimensionner les vidéos : sans recompression, les flux sont copiés tels quels.");
         Timeline.ViewChanged += SyncScrollBar;
@@ -284,8 +284,6 @@ public partial class MainWindow : Window
         UpdateInspector();
         UpdateTime();
         SchedulePreview();
-        UndoBtn.IsEnabled = AppState.Undo.CanUndo;
-        RedoBtn.IsEnabled = AppState.Undo.CanRedo;
         Dispatcher.BeginInvoke(new Action(ProposeRecompressionIfNeeded), System.Windows.Threading.DispatcherPriority.Background);
     }
 
@@ -300,10 +298,10 @@ public partial class MainWindow : Window
         if (key == _mismatchAsked) return;
         _mismatchAsked = key;
         var r = MessageBox.Show(this,
-            "Les sources d'une même piste n'ont pas le même format :\n\n" + string.Join("\n", mm) +
-            "\n\nSans recompression, le passage d'une vidéo à l'autre sera altéré (image corrompue, perte de son).\n" +
+            "Ces éléments exigent la recompression :\n\n" + string.Join("\n", mm) +
+            "\n\nSans recompression, le passage d'une vidéo à l'autre est altéré et les vitesses sont ignorées.\n" +
             "Activer le mode recompression (export x265, formats harmonisés) ?",
-            "Formats différents", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            "Recompression nécessaire", MessageBoxButton.YesNo, MessageBoxImage.Warning);
         if (r != MessageBoxResult.Yes) return;
         Project.Recompress = true;
         MarkDirty();
@@ -324,6 +322,14 @@ public partial class MainWindow : Window
         MarkDirty();
         AfterEdit();
         SetStatus($"Piste {name} supprimée (Ctrl+Z pour annuler).");
+    }
+
+    private void OnMainMenu(object sender, RoutedEventArgs e)
+    {
+        MainMenu.PlacementTarget = MenuBtn;
+        MenuUndo.IsEnabled = AppState.Undo.CanUndo;
+        MenuRedo.IsEnabled = AppState.Undo.CanRedo;
+        MainMenu.IsOpen = true;
     }
 
     private void OnUndo(object sender, RoutedEventArgs e)
@@ -365,8 +371,8 @@ public partial class MainWindow : Window
             var (clip, src) = TopVideoAt(t + 1e-4);
             if (clip != null && src != null && AppState.TryKeyframes(src, clip.StreamIndex) is { } ki && ki.Times.Length > 0)
             {
-                var k = ki.PrevAtOrBefore(clip.SourceIn + (t - clip.TimelineStart));
-                var kt = clip.TimelineStart + (k - clip.SourceIn);
+                var k = ki.PrevAtOrBefore(clip.SrcAt(t));
+                var kt = clip.TlAt(k);
                 if (t - kt > 0.02) msg += $" · à l'export sans recompression, ce point recule à l'image clé {Fmt.Timecode(kt, Fps())}";
             }
         }
@@ -438,7 +444,7 @@ public partial class MainWindow : Window
             if (c == null)
             {
                 InspName.Text = "Aucun clip sélectionné — cliquez un morceau de la table de montage";
-                InspStart.Text = InspLen.Text = InspEnd.Text = "";
+                InspStart.Text = InspLen.Text = InspEnd.Text = InspSpeed.Text = "";
                 return;
             }
             var track = Project.TrackOf(c);
@@ -448,6 +454,7 @@ public partial class MainWindow : Window
             if (!InspStart.IsKeyboardFocused) InspStart.Text = Fmt.Timecode(c.TimelineStart, fps);
             if (!InspLen.IsKeyboardFocused) InspLen.Text = Fmt.Timecode(c.Length, fps);
             if (!InspEnd.IsKeyboardFocused) InspEnd.Text = Fmt.Timecode(c.End, fps);
+            if (!InspSpeed.IsKeyboardFocused) InspSpeed.Text = (c.Speed * 100).ToString("0.##", CultureInfo.InvariantCulture) + " %";
         }
         finally { _inspBusy = false; }
     }
@@ -468,6 +475,19 @@ public partial class MainWindow : Window
         if (c == null || _inspBusy) return;
         var fps = Fps();
         var tag = (string)box.Tag;
+        if (tag == "speed")
+        {
+            var txt = box.Text.Trim().TrimEnd('%', 'x', 'X').Replace(',', '.');
+            if (!double.TryParse(txt, NumberStyles.Float, CultureInfo.InvariantCulture, out var pct) || pct <= 0)
+            { SetStatus("Vitesse invalide : saisissez un pourcentage (50 = ralenti ×0,5, 200 = accéléré ×2)."); UpdateInspector(); return; }
+            if (Math.Abs(pct / 100 - c.Speed) < 1e-4) { UpdateInspector(); return; }
+            AppState.Undo.Capture(Project);
+            var rs = TimelineEditor.SetClipSpeed(Project, c, pct / 100, out var smsg);
+            if (rs != TimelineEditor.TimingResult.Changed) AppState.Undo.DropLast(); else MarkDirty();
+            AfterEdit();
+            SetStatus(rs == TimelineEditor.TimingResult.Changed ? (smsg.Length > 0 ? smsg : $"Vitesse ×{c.Speed:0.###} : durée {Fmt.Timecode(c.Length, fps)}.") : smsg);
+            return;
+        }
         var current = tag == "start" ? c.TimelineStart : tag == "len" ? c.Length : c.End;
         if (!Fmt.TryParseTimecode(box.Text, fps, out var v)) { SetStatus("Valeur invalide : saisissez hh:mm:ss:ff, mm:ss ou un nombre de secondes."); UpdateInspector(); return; }
         if (Math.Abs(v - current) < 1e-4) { UpdateInspector(); return; }
@@ -479,7 +499,7 @@ public partial class MainWindow : Window
         if (r != TimelineEditor.TimingResult.Changed) AppState.Undo.DropLast();
         else MarkDirty();
         AfterEdit();
-        SetStatus(r == TimelineEditor.TimingResult.Changed ? (msg.Length > 0 ? msg : $"Clip : début {Fmt.Timecode(c.TimelineStart, fps)}, durée {Fmt.Timecode(c.Length, fps)}.") : msg);
+        SetStatus(r == TimelineEditor.TimingResult.Changed ? (msg.Length > 0 ? msg : $"Clip : début {Fmt.Timecode(c.TimelineStart, fps)}, durée {Fmt.Timecode(c.Length, fps)}" + (c.HasSpeed ? $" · vitesse ×{c.Speed:0.###} (vidéo entière conservée)." : ".")) : msg);
     }
 
     // ───────────────────────── Réglages du projet ─────────────────────────
@@ -556,10 +576,10 @@ public partial class MainWindow : Window
         if (clip == null || src == null) return;
         var ki = AppState.TryKeyframes(src, clip.StreamIndex);
         if (ki == null) { SetStatus("Images clés en cours de lecture…"); return; }
-        var st = clip.SourceIn + (t - clip.TimelineStart);
+        var st = clip.SrcAt(t);
         double? target = forward ? ki.NextAfter(st) : (ki.PrevAtOrBefore(st - 0.001) is var p && p < st - 0.0005 ? p : null);
         if (!target.HasValue) return;
-        Timeline.SetPlayhead(clip.TimelineStart + (target.Value - clip.SourceIn), true);
+        Timeline.SetPlayhead(clip.TlAt(target.Value), true);
         Timeline.EnsurePlayheadVisible();
     }
 
@@ -662,7 +682,7 @@ public partial class MainWindow : Window
             }
 
             var grabs = await Task.WhenAll(active.Select(a =>
-                FrameGrabber.GrabAsync(tools, a.src.Path, a.clip.SourceIn + (t - a.clip.TimelineStart), ct)));
+                FrameGrabber.GrabAsync(tools, a.src.Path, a.clip.SrcAt(t), ct)));
             if (ct.IsCancellationRequested) return;
 
             var layers = new List<PreviewStage.Layer>();
@@ -886,7 +906,7 @@ public partial class MainWindow : Window
             return;
         }
         var psi = new ProcessStartInfo(play) { UseShellExecute = false, CreateNoWindow = true };
-        foreach (var a in new[] { "-hide_banner", "-loglevel", "error", "-autoexit", "-ss", Fmt.Sec(clip.SourceIn + (Timeline.Playhead - clip.TimelineStart)), "-window_title", "Lecture – " + src.FileName, src.Path })
+        foreach (var a in new[] { "-hide_banner", "-loglevel", "error", "-autoexit", "-ss", Fmt.Sec(clip.SrcAt(Timeline.Playhead)), "-window_title", "Lecture – " + src.FileName, src.Path })
             psi.ArgumentList.Add(a);
         try { Process.Start(psi); } catch (Exception ex) { SetStatus("Lecture impossible : " + ex.Message); }
     }
@@ -921,7 +941,7 @@ public partial class MainWindow : Window
         if (clips.Count == 1)
         {
             var c = clips[0];
-            SetStatus($"{c.Name} · début {Fmt.Timecode(c.TimelineStart)} · durée {Fmt.Timecode(c.Length)} · source {Fmt.Timecode(c.SourceIn)}→{Fmt.Timecode(c.SourceOut)}");
+            SetStatus($"{c.Name} · début {Fmt.Timecode(c.TimelineStart)} · durée {Fmt.Timecode(c.Length)} · source {Fmt.Timecode(c.SourceIn)}→{Fmt.Timecode(c.SourceOut)}" + (c.HasSpeed ? $" · vitesse ×{c.Speed:0.###}" : ""));
         }
         else SetStatus($"{clips.Count} clips sélectionnés");
     }

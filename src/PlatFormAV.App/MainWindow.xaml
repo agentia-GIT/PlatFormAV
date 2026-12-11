@@ -25,24 +25,43 @@
                         <Run Text="PlatForm"/><Run Text="AV" Foreground="{StaticResource Accent2}"/>
                     </TextBlock>
                 </StackPanel>
-                <Button DockPanel.Dock="Right" x:Name="ProjectBtn" Content="Projet…" Style="{StaticResource GhostBtn}" ToolTip="Réglages du projet : cadence (fps) et dimensions de la zone de travail vidéo" Click="OnProjectSettings"/>
                 <Button DockPanel.Dock="Right" x:Name="SettingsBtn" Content="⚙" FontSize="17" Padding="10,2" ToolTip="Paramètres (matériel, export, mises à jour)" Click="OnSettings"/>
                 <Button DockPanel.Dock="Right" x:Name="ExportBtn" Content="Exporter…" Style="{StaticResource PrimaryBtn}" Padding="18,7" ToolTip="Exporter (Ctrl+E)" Click="OnExport"/>
-                <WrapPanel VerticalAlignment="Center">
-                    <Button Style="{StaticResource GhostBtn}" Content="Importer…" ToolTip="Importer des médias (Ctrl+I) — vous pouvez aussi glisser-déposer des fichiers" Click="OnImport"/>
-                    <Button Style="{StaticResource GhostBtn}" Content="Ouvrir" ToolTip="Ouvrir un projet (Ctrl+O)" Click="OnOpenProject"/>
-                    <Button Style="{StaticResource GhostBtn}" Content="Enregistrer" ToolTip="Enregistrer le projet (Ctrl+S)" Click="OnSaveProject"/>
-                    <Border Width="1" Background="{StaticResource Border2}" Margin="8,4"/>
-                    <Button Style="{StaticResource GhostBtn}" x:Name="UndoBtn" Content="↶ Annuler" ToolTip="Ctrl+Z" Click="OnUndo"/>
-                    <Button Style="{StaticResource GhostBtn}" x:Name="RedoBtn" Content="↷ Rétablir" ToolTip="Ctrl+Y" Click="OnRedo"/>
-                    <Border Width="1" Background="{StaticResource Border2}" Margin="8,4"/>
-                    <Button Style="{StaticResource AccentBtn}" Content="✂ Couper" ToolTip="Couper à la tête de lecture (S). Sans sélection : toutes les pistes." Click="OnSplit"/>
-                    <Button Style="{StaticResource GhostBtn}" Content="Supprimer" ToolTip="Supprimer la sélection (Suppr)" Click="OnDelete"/>
-                    <Button Style="{StaticResource GhostBtn}" Content="Supprimer + combler" ToolTip="Supprimer et refermer le vide (Maj+Suppr)" Click="OnRippleDelete"/>
-                    <Button Style="{StaticResource GhostBtn}" Content="Lier / délier" ToolTip="Lier ou délier les clips sélectionnés (vidéo + audio d'une même source)" Click="OnToggleLink"/>
-                    <Border Width="1" Background="{StaticResource Border2}" Margin="8,4"/>
-                    <Button Style="{StaticResource GhostBtn}" Content="Gain…" ToolTip="Gain (dB) du clip audio sélectionné (nécessite un export x265)" Click="OnGain"/>
-                </WrapPanel>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="MenuBtn" Style="{StaticResource GhostBtn}" Content="☰  Menu" FontSize="13" Padding="14,6" ToolTip="Fichier, édition, projet" Click="OnMainMenu">
+                        <Button.ContextMenu>
+                            <ContextMenu x:Name="MainMenu" Placement="Bottom">
+                                <MenuItem Header="Fichier">
+                                    <MenuItem Header="Importer des médias…" InputGestureText="Ctrl+I" Click="OnImport"/>
+                                    <MenuItem Header="Ouvrir un projet…" InputGestureText="Ctrl+O" Click="OnOpenProject"/>
+                                    <MenuItem Header="Enregistrer" InputGestureText="Ctrl+S" Click="OnSaveProject"/>
+                                    <Separator/>
+                                    <MenuItem Header="Exporter…" InputGestureText="Ctrl+E" Click="OnExport"/>
+                                </MenuItem>
+                                <MenuItem Header="Édition">
+                                    <MenuItem x:Name="MenuUndo" Header="Annuler" InputGestureText="Ctrl+Z" Click="OnUndo"/>
+                                    <MenuItem x:Name="MenuRedo" Header="Rétablir" InputGestureText="Ctrl+Y" Click="OnRedo"/>
+                                    <Separator/>
+                                    <MenuItem Header="Couper à la tête de lecture" InputGestureText="S" Click="OnSplit"/>
+                                    <MenuItem Header="Supprimer" InputGestureText="Suppr" Click="OnDelete"/>
+                                    <MenuItem Header="Supprimer + combler" InputGestureText="Maj+Suppr" Click="OnRippleDelete"/>
+                                    <Separator/>
+                                    <MenuItem Header="Lier / délier les clips" Click="OnToggleLink"/>
+                                    <MenuItem Header="Gain audio…" Click="OnGain"/>
+                                </MenuItem>
+                                <MenuItem Header="Pistes">
+                                    <MenuItem Header="Ajouter une piste vidéo" Click="OnAddVideoTrack"/>
+                                    <MenuItem Header="Ajouter une piste audio" Click="OnAddAudioTrack"/>
+                                </MenuItem>
+                                <MenuItem Header="Projet">
+                                    <MenuItem Header="Réglages : cadence et zone de travail…" Click="OnProjectSettings"/>
+                                </MenuItem>
+                                <Separator/>
+                                <MenuItem Header="Paramètres…" Click="OnSettings"/>
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
+                </StackPanel>
             </DockPanel>
         </Border>
 
@@ -156,15 +175,17 @@
                 <!-- Inspecteur du clip sélectionné -->
                 <Border Grid.Row="1" BorderBrush="{StaticResource Border}" BorderThickness="0,0,0,1" Padding="10,5" Background="#10141D">
                     <DockPanel x:Name="InspPanel" IsEnabled="False">
-                        <TextBlock x:Name="InspName" DockPanel.Dock="Left" Width="300" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                        <TextBlock x:Name="InspName" DockPanel.Dock="Left" Width="230" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                                    Foreground="{StaticResource Muted}" Text="Aucun clip sélectionné — cliquez un morceau de la table de montage"/>
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="Début" VerticalAlignment="Center" Foreground="{StaticResource Muted}" Margin="0,0,6,0"/>
                             <TextBox x:Name="InspStart" Width="104" Margin="0,0,14,0" ToolTip="Position du début sur la table de montage (hh:mm:ss:ff, mm:ss ou secondes). Entrée pour valider." KeyDown="OnInspKey" LostFocus="OnInspLostFocus" Tag="start"/>
                             <TextBlock Text="Durée" VerticalAlignment="Center" Foreground="{StaticResource Muted}" Margin="0,0,6,0"/>
-                            <TextBox x:Name="InspLen" Width="104" Margin="0,0,14,0" ToolTip="Durée du morceau. La fin du clip est rognée ou prolongée (dans la limite de la source). Entrée pour valider." KeyDown="OnInspKey" LostFocus="OnInspLostFocus" Tag="len"/>
+                            <TextBox x:Name="InspLen" Width="104" Margin="0,0,14,0" ToolTip="Nouvelle durée du morceau : la vidéo reste entière et sa vitesse s'ajuste (ralenti si plus long, accélération si plus court). Les clips suivants se décalent. Entrée pour valider." KeyDown="OnInspKey" LostFocus="OnInspLostFocus" Tag="len"/>
                             <TextBlock Text="Fin" VerticalAlignment="Center" Foreground="{StaticResource Muted}" Margin="0,0,6,0"/>
-                            <TextBox x:Name="InspEnd" Width="104" ToolTip="Position de la fin. Entrée pour valider." KeyDown="OnInspKey" LostFocus="OnInspLostFocus" Tag="end"/>
+                            <TextBox x:Name="InspEnd" Width="104" Margin="0,0,14,0" ToolTip="Position de la fin. Entrée pour valider." KeyDown="OnInspKey" LostFocus="OnInspLostFocus" Tag="end"/>
+                            <TextBlock Text="Vitesse" VerticalAlignment="Center" Foreground="{StaticResource Muted}" Margin="0,0,6,0"/>
+                            <TextBox x:Name="InspSpeed" Width="82" ToolTip="Vitesse en % : 100 = normale, 50 = ralenti ×0,5, 200 = accéléré ×2. Changer la durée ajuste la vitesse : la vidéo reste entière. Exige la recompression." KeyDown="OnInspKey" LostFocus="OnInspLostFocus" Tag="speed"/>
                         </StackPanel>
                     </DockPanel>
                 </Border>

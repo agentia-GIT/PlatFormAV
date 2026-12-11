@@ -133,7 +133,7 @@ public static class TimelineEditor
             var right = c.Copy();
             right.Id = MediaSource.NewId();
             right.GroupId = ng;
-            right.SourceIn = c.SourceIn + cut;
+            right.SourceIn = c.SourceIn + cut * c.Speed;
             right.TimelineStart = time;
             right.Length = c.Length - cut;
             c.Length = cut;
@@ -217,9 +217,12 @@ public static class TimelineEditor
 
     public enum TimingResult { Changed, Unchanged, Refused }
 
+    public const double MinSpeed = 0.1, MaxSpeed = 10;
+
     /// <summary>
-    /// Fixe le début et/ou la durée d'un clip (et de ses clips liés). La durée est limitée par la source et par le clip suivant ;
-    /// le déplacement est refusé s'il chevauche un autre clip.
+    /// Fixe le début et/ou la durée d'un clip (et de ses clips liés). Changer la durée ne coupe rien : la partie de source utilisée
+    /// reste entière et la vitesse s'ajuste (ralenti si plus long, accélération si plus court). Les clips suivants des pistes concernées
+    /// sont décalés d'autant. Le déplacement est refusé s'il chevauche un autre clip.
     /// </summary>
     public static TimingResult SetClipTiming(Project p, Clip clip, double? start, double? length, out string message)
     {
@@ -233,14 +236,40 @@ public static class TimelineEditor
         }
         if (length.HasValue && Math.Abs(length.Value - clip.Length) > 1e-4)
         {
+            var members = p.AllClips.Where(c => ExpandGroups(p, new[] { clip.Id }).Contains(c.Id)).ToList();
             var want = Math.Max(MinClipLength, length.Value);
-            if (!Trim(p, clip.Id, TrimEdge.End, clip.TimelineStart + want))
-            { if (!changed) { message = "Durée impossible : limite de la source atteinte ou clip suivant."; return TimingResult.Refused; } }
-            else changed = true;
-            if (Math.Abs(clip.Length - want) > 1e-3) message = $"Durée limitée à {clip.Length:0.###} s (source ou clip suivant).";
+            // vitesse imposée par la durée voulue, bornée
+            var speed = Math.Clamp(clip.SourceLength / want, MinSpeed, MaxSpeed);
+            if (Math.Abs(speed - 1) < 0.0005) speed = 1;
+            var newLen = clip.SourceLength / speed;
+            var delta = newLen - clip.Length;
+            if (Math.Abs(delta) > 1e-6)
+            {
+                // décale les clips suivants des pistes du groupe
+                var oldEnds = members.ToDictionary(m => m.Id, m => m.End);
+                foreach (var m in members)
+                {
+                    var track = p.TrackOf(m)!;
+                    foreach (var o in track.Clips.Where(o => !members.Contains(o) && o.TimelineStart >= oldEnds[m.Id] - Eps)) o.TimelineStart += delta;
+                }
+                foreach (var m in members)
+                {
+                    var srcLen = m.SourceLength;
+                    m.Speed = srcLen / newLen;
+                    if (Math.Abs(m.Speed - 1) < 0.0005) m.Speed = 1;
+                    m.Length = newLen;
+                }
+                foreach (var t in p.Tracks) t.Sort();
+                changed = true;
+            }
+            if (Math.Abs(newLen - want) > 1e-3) message = $"Vitesse limitée à ×{speed:0.##} (de ×{MinSpeed} à ×{MaxSpeed}) : durée {newLen:0.###} s.";
         }
         return changed ? TimingResult.Changed : TimingResult.Unchanged;
     }
+
+    /// <summary>Vitesse (multiplicateur) : ajuste la durée du clip et des clips liés, en gardant toute la partie de source.</summary>
+    public static TimingResult SetClipSpeed(Project p, Clip clip, double speed, out string message) =>
+        SetClipTiming(p, clip, null, clip.SourceLength / Math.Clamp(speed, MinSpeed, MaxSpeed), out message);
 
     /// <summary>Retire une source du projet et tous les clips qui en dépendent. Retourne le nombre de clips supprimés.</summary>
     public static int RemoveSource(Project p, string sourceId)
@@ -271,7 +300,7 @@ public static class TimelineEditor
             {
                 var prevEnd = track.Clips.Where(o => !set.Contains(o.Id) && o.End <= c.TimelineStart + Eps)
                     .Select(o => o.End).DefaultIfEmpty(0).Max();
-                lo = Math.Max(lo, Math.Max(-c.SourceIn, prevEnd - c.TimelineStart));
+                lo = Math.Max(lo, Math.Max(-c.SourceIn / c.Speed, prevEnd - c.TimelineStart));
                 hi = Math.Min(hi, c.Length - MinClipLength);
             }
             else
@@ -279,7 +308,7 @@ public static class TimelineEditor
                 var nextStart = track.Clips.Where(o => !set.Contains(o.Id) && o.TimelineStart >= c.End - Eps)
                     .Select(o => o.TimelineStart).DefaultIfEmpty(double.PositiveInfinity).Min();
                 lo = Math.Max(lo, MinClipLength - c.Length);
-                hi = Math.Min(hi, Math.Min(maxSrc - c.SourceOut, nextStart - c.End));
+                hi = Math.Min(hi, Math.Min((maxSrc - c.SourceOut) / c.Speed, nextStart - c.End));
             }
         }
         if (lo > hi) return false;
@@ -290,7 +319,7 @@ public static class TimelineEditor
         {
             if (edge == TrimEdge.Start)
             {
-                c.SourceIn += delta;
+                c.SourceIn += delta * c.Speed;
                 c.TimelineStart += delta;
                 c.Length -= delta;
             }

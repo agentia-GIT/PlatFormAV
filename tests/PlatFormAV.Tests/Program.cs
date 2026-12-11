@@ -177,8 +177,24 @@ internal static class Program
             Check(TimelineEditor.SetClipTiming(p6, c6, null, 4, out _) == TimelineEditor.TimingResult.Changed && Math.Abs(c6.Length - 4) < 1e-6, "durée réduite à 4 s");
             Check(p6.Tracks[1].Clips[0].Length is > 3.99 and < 4.01, "clip lié raccourci aussi");
             Check(TimelineEditor.SetClipTiming(p6, c6, 3, null, out _) == TimelineEditor.TimingResult.Changed && Math.Abs(c6.TimelineStart - 3) < 1e-6, "début décalé à 3 s");
-            TimelineEditor.SetClipTiming(p6, c6, null, 60, out var lim);
-            Check(Math.Abs(c6.Length - 10) < 1e-6 && lim.Length > 0, "durée limitée par la source");
+            Check(Math.Abs(c6.SourceLength - 10) < 1e-6 && Math.Abs(c6.Speed - 2.5) < 1e-6, "durée 4 s = vitesse ×2,5, source entière (10 s)");
+            TimelineEditor.SetClipTiming(p6, c6, null, 20, out _);
+            Check(Math.Abs(c6.Length - 20) < 1e-6 && Math.Abs(c6.Speed - 0.5) < 1e-6 && Math.Abs(p6.Tracks[1].Clips[0].Speed - 0.5) < 1e-6, "durée 20 s = ralenti ×0,5 (audio lié aussi)");
+            TimelineEditor.SetClipTiming(p6, c6, null, 1000, out var lim);
+            Check(Math.Abs(c6.Speed - 0.1) < 1e-6 && lim.Length > 0, "vitesse bornée à ×0,1");
+            TimelineEditor.SetClipTiming(p6, c6, null, 10, out _);
+            Check(c6.Speed == 1 && Math.Abs(c6.SourceOut - 10) < 1e-6, "retour à la vitesse normale");
+            // les clips suivants suivent
+            var p7 = new Project();
+            TimelineEditor.AddSource(p7, FakeSource("a.mkv", 10, true), 0);
+            TimelineEditor.AddSource(p7, FakeSource("b.mkv", 10, true), 0);
+            var first7 = p7.Tracks[0].Clips[0];
+            TimelineEditor.SetClipTiming(p7, first7, null, 15, out _);
+            Check(Math.Abs(p7.Tracks[0].Clips[1].TimelineStart - 15) < 1e-6 && Math.Abs(p7.Tracks[1].Clips[1].TimelineStart - 15) < 1e-6, "clips suivants décalés");
+            // coupe d'un clip ralenti : la source avance deux fois moins vite
+            var rs = TimelineEditor.Split(p7, 5, new[] { first7.Id });
+            var right7 = p7.FindClip(rs[0])!;
+            Check(Math.Abs(right7.SourceIn - 3.3333333) < 1e-5 && Math.Abs(first7.SourceOut - right7.SourceIn) < 1e-9, "coupe d'un clip à vitesse modifiée");
             Check(Fmt.TryParseTimecode("00:01:02:12", 25, out var tc) && Math.Abs(tc - 62.48) < 1e-6, "timecode hh:mm:ss:ff");
             Check(Fmt.TryParseTimecode("1:30", 25, out tc) && Math.Abs(tc - 90) < 1e-6 && Fmt.TryParseTimecode("12,5", 25, out tc) && Math.Abs(tc - 12.5) < 1e-6, "mm:ss et secondes");
             Check(!Fmt.TryParseTimecode("abc", 25, out _), "timecode invalide");
@@ -402,6 +418,41 @@ internal static class Program
                     }
                 });
             }
+
+            await Run("Export x265 : accélération ×2 (durée divisée, audio atempo)", async () =>
+            {
+                var (proj, kf) = await Load(b);   // 10 s
+                var vc = proj.Tracks[0].Clips[0];
+                TimelineEditor.SetClipTiming(proj, vc, null, 5, out _);
+                var o = Opts(ExportMode.EncodeX265, "enc_speed.mkv");
+                o.X265Preset = "ultrafast"; o.Encoder = VideoEncoder.X265Cpu; o.TenBit = false; o.AudioCopyWhenPossible = true;
+                var plan = ExportPlanner.Build(proj, o, kf, null, ff);
+                await RunPlan(plan);
+                var res = await MediaProbe.ProbeAsync(ff, o.OutputPath);
+                Check(Math.Abs(res.Duration - 5) < 0.4, $"durée {res.Duration:0.00} s ≈ 5 s");
+                var au = res.Streams.First(x => x.Kind == TrackKind.Audio);
+                Check(au.Duration == 0 || Math.Abs(au.Duration - 5) < 0.5, "audio accéléré");
+            });
+            await Run("Export x265 : ralenti ×0,25 (atempo chaîné)", async () =>
+            {
+                var (proj, kf) = await Load(b);
+                var vc = proj.Tracks[0].Clips[0];
+                TimelineEditor.SetClipTiming(proj, vc, null, 20, out _);   // 10 s → 20 s (×0,5)
+                TimelineEditor.SetClipTiming(proj, vc, null, 40, out _);   // ×0,25
+                var o = Opts(ExportMode.EncodeX265, "enc_slow.mkv");
+                o.X265Preset = "ultrafast"; o.Encoder = VideoEncoder.X265Cpu; o.TenBit = false;
+                await RunPlan(ExportPlanner.Build(proj, o, kf, null, ff));
+                var res = await MediaProbe.ProbeAsync(ff, o.OutputPath);
+                Check(Math.Abs(res.Duration - 40) < 0.6, $"durée {res.Duration:0.00} s ≈ 40 s");
+            });
+            await Run("Export sans recompression : vitesse signalée", async () =>
+            {
+                var (proj, kf) = await Load(b);
+                TimelineEditor.SetClipTiming(proj, proj.Tracks[0].Clips[0], null, 5, out _);
+                var plan = ExportPlanner.Build(proj, Opts(ExportMode.Lossless, "ls.mkv"), kf, null, ff);
+                Check(plan.Warnings.Any(x => x.Contains("Vitesse")), "avertissement vitesse");
+                Check(ExportPlanner.FormatMismatches(proj).Any(x => x.Contains("Vitesse")), "recompression proposée");
+            });
 
             await Run("Export x265 : deux passes", async () =>
             {

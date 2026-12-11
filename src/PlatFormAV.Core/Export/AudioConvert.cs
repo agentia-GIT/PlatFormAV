@@ -25,17 +25,29 @@ public static class AudioConvert
 
     public static string Describe(int ch) => ch switch { 1 => "mono", 2 => "stéréo", 6 => "5.1", 8 => "7.1", _ => ch + " canaux" };
 
+    /// <summary>Changement de vitesse sans changement de hauteur (atempo, chaîné car limité à 0,5–2 par étage).</summary>
+    private static string Tempo(double speed)
+    {
+        if (Math.Abs(speed - 1) < 1e-4) return "";
+        var sb = new System.Text.StringBuilder();
+        var s = speed;
+        while (s > 2.0) { sb.Append(",atempo=2.0"); s /= 2.0; }
+        while (s < 0.5) { sb.Append(",atempo=0.5"); s /= 0.5; }
+        sb.Append(",atempo=").Append(s.ToString("0.#######", CultureInfo.InvariantCulture));
+        return sb.ToString();
+    }
+
     private static string G(double v) => v.ToString("0.###", CultureInfo.InvariantCulture);
 
     /// <summary>
     /// Ajoute au graphe la chaîne [<paramref name="inLabel"/>] → [<paramref name="outLabel"/>] ; <paramref name="tail"/> est un filtre final optionnel (gain).
     /// </summary>
     public static void AddChain(List<string> g, string inLabel, string outLabel, string id, int inCh, string inLayout,
-        string target, int srcRate, int outRate, bool voice, string tail = "")
+        string target, int srcRate, int outRate, bool voice, string tail = "", double speed = 1.0)
     {
         var tCh = Channels(target);
         var pre = $"{id}p";
-        var head = $"[{inLabel}]asetpts=PTS-STARTPTS";
+        var head = $"[{inLabel}]asetpts=PTS-STARTPTS" + Tempo(speed);
         var back51 = inLayout == "5.1";   // 5.1 « arrière » (FL FR FC LFE BL BR)
 
         if (inCh == tCh)

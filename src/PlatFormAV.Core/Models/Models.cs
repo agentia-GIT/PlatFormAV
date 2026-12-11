@@ -91,8 +91,10 @@ public sealed class Clip
     public double SourceIn { get; set; }
     /// <summary>Position sur la timeline (secondes).</summary>
     public double TimelineStart { get; set; }
-    /// <summary>Durée du clip (secondes).</summary>
+    /// <summary>Durée du clip sur la timeline (secondes). Avec une vitesse ≠ 1, elle diffère de la durée de la partie de source utilisée.</summary>
     public double Length { get; set; }
+    /// <summary>Vitesse de lecture (1 = normale, 2 = accéléré ×2, 0,5 = ralenti). Exige la recompression à l'export.</summary>
+    public double Speed { get; set; } = 1.0;
     public double GainDb { get; set; }
     public string Name { get; set; } = "";
 
@@ -108,7 +110,13 @@ public sealed class Clip
     public bool HasTransform => Math.Abs(PosX - 0.5) > 1e-4 || Math.Abs(PosY - 0.5) > 1e-4 || Math.Abs(Scale - 1.0) > 1e-4;
 
     [JsonIgnore] public double End => TimelineStart + Length;
-    [JsonIgnore] public double SourceOut => SourceIn + Length;
+    [JsonIgnore] public double SourceLength => Length * Speed;
+    [JsonIgnore] public double SourceOut => SourceIn + Length * Speed;
+    [JsonIgnore] public bool HasSpeed => Math.Abs(Speed - 1.0) > 1e-4;
+    /// <summary>Temps de la source affiché à l'instant <paramref name="t"/> de la timeline.</summary>
+    public double SrcAt(double t) => SourceIn + (t - TimelineStart) * Speed;
+    /// <summary>Instant de la timeline où apparaît le temps <paramref name="s"/> de la source.</summary>
+    public double TlAt(double s) => TimelineStart + (s - SourceIn) / Speed;
 
     public Clip Copy() => (Clip)MemberwiseClone();
 }
