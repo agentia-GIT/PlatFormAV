@@ -6,6 +6,7 @@ using PlatFormAV.Core.Media;
 using PlatFormAV.Core.Models;
 using PlatFormAV.Core.Perf;
 using PlatFormAV.Core.Settings;
+using PlatFormAV.Core.Tools;
 
 namespace PlatFormAV.App;
 
@@ -31,7 +32,20 @@ public static class AppState
         Undo.MaxDepth = p.UndoDepth;
     }
 
-    public static void ReloadTools() => Tools = FfTools.Locate(string.IsNullOrWhiteSpace(Settings.FfmpegDir) ? null : Settings.FfmpegDir);
+    public static void ReloadTools()
+    {
+        Tools = FfTools.Locate(string.IsNullOrWhiteSpace(Settings.FfmpegDir) ? null : Settings.FfmpegDir);
+        ReloadExtraTools();
+    }
+
+    /// <summary>Version de FFMS2 détectée dans « codec » (null si absent ou inutilisable).</summary>
+    public static string? Ffms2Version { get; private set; }
+
+    public static void ReloadExtraTools()
+    {
+        PreviewGrabber.ResetFfms();
+        try { Ffms2Version = ExtraTools.EnableFfms2(CodecDir); } catch { Ffms2Version = null; }
+    }
 
     public static string CodecDir =>
         string.IsNullOrWhiteSpace(Settings.FfmpegDir) ? FfTools.DefaultCodecDir : Settings.FfmpegDir;
@@ -134,6 +148,33 @@ public static class PreviewGrabber
         _hwBroken = false;
     }
 
+    private static Ffms2Pool? _ffms;
+
+    /// <summary>Referme les sources FFMS2 (après installation ou mise à jour de la bibliothèque).</summary>
+    public static void ResetFfms()
+    {
+        var p = _ffms;
+        _ffms = null;
+        try { p?.Clear(); } catch { }
+    }
+
+    private static Ffms2Pool Ffms => _ffms ??= new Ffms2Pool(Path.Combine(KeyframeDisk.DefaultDir, "ffms"));
+
+    /// <summary>Image d'un original par FFMS2 (null : indisponible, indexation en cours ou échec → FFmpeg).</summary>
+    private static byte[]? TryFfms(MediaSource src, double srcTime, int height)
+    {
+        if (_perf.PreviewDecoder != "auto" || AppState.Ffms2Version == null || !File.Exists(src.Path)) return null;
+        var pool = Ffms;
+        var s = pool.TryGet(src.Path, height);
+        if (s == null) return null;
+        try
+        {
+            s.SetHeight(height > 0 ? height : s.Height);
+            return s.GrabBmp(Math.Max(0, srcTime));
+        }
+        catch { pool.MarkBroken(src.Path); return null; }
+    }
+
     public static async Task<byte[]?> GrabAsync(FfTools ff, MediaSource src, double srcTime, bool full, CancellationToken ct)
     {
         var proxy = full ? null : ProxyBuilder.PathIfValid(_perf, src);
@@ -156,6 +197,11 @@ public static class PreviewGrabber
         try
         {
             ct.ThrowIfCancellationRequested();
+            if (proxy == null)
+            {
+                var viaFfms = await Task.Run(() => TryFfms(src, srcTime, height), ct).ConfigureAwait(false);
+                if (viaFfms != null) { Cache.Put(key, viaFfms); return viaFfms; }
+            }
             var useHw = proxy == null && _perf.PreviewHwDecode == "auto" && !_hwBroken;
             var data = await RunAsync(ff, path, t, height, useHw, ct).ConfigureAwait(false);
             if (data == null && useHw && !ct.IsCancellationRequested)

@@ -12,7 +12,25 @@ public static class MediaProbe
             new[] { "-v", "error", "-print_format", "json", "-show_format", "-show_streams", path }, ct).ConfigureAwait(false);
         if (r.ExitCode != 0)
             throw new InvalidOperationException($"ffprobe a échoué pour « {path} » : {r.StdErr.Trim()}");
-        return ParseJson(r.StdOut, path);
+        var src = ParseJson(r.StdOut, path);
+        // Un fichier de sous-titres texte (.srt…) n'annonce pas de durée : on la déduit du dernier paquet.
+        if (src.Duration <= 0 && src.Streams.Count > 0 && src.Streams.All(s => s.Kind == TrackKind.Subtitle))
+        {
+            var pk = await ProcessRunner.RunAsync(ff.FfprobePath,
+                new[] { "-v", "error", "-select_streams", "s:0", "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", path }, ct).ConfigureAwait(false);
+            double end = 0;
+            foreach (var line in pk.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var parts = line.Trim().Split(',');
+                if (parts.Length > 0 && double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var t))
+                {
+                    var d = parts.Length > 1 && double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var dd) ? dd : 0;
+                    end = Math.Max(end, t + d);
+                }
+            }
+            if (end > 0) src.Duration = end;
+        }
+        return src;
     }
 
     public static MediaSource ParseJson(string json, string path)
@@ -52,6 +70,12 @@ public static class MediaProbe
                     si.Language = Str(tags, "language");
                     si.Title = Str(tags, "title");
                     if (si.BitRate == 0) si.BitRate = (long)Dbl(tags, "BPS");
+                }
+
+                if (si.Kind == TrackKind.Subtitle)
+                {
+                    si.Width = Int(s, "width");
+                    si.Height = Int(s, "height");
                 }
 
                 if (si.Kind == TrackKind.Video)

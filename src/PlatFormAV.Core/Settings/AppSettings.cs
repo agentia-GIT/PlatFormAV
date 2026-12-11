@@ -45,6 +45,8 @@ public sealed class AppSettings
     public string Repo { get; set; } = "agentia-GIT/PlatFormAV";
     /// <summary>Dossier ffmpeg personnalisé ("" = dossier codec à côté de l'exe).</summary>
     public string FfmpegDir { get; set; } = "";
+    /// <summary>Langues de l'OCR (codes Tesseract séparés par des virgules) téléchargées à l'installation.</summary>
+    public string OcrLanguages { get; set; } = "fra,eng";
     public string LastProjectDir { get; set; } = "";
     public string LastExportDir { get; set; } = "";
 }

@@ -7,6 +7,7 @@ using PlatFormAV.Core.Hardware;
 using PlatFormAV.Core.Media;
 using PlatFormAV.Core.Models;
 using PlatFormAV.Core.Perf;
+using PlatFormAV.Core.Tools;
 using PlatFormAV.Core.Settings;
 using PlatFormAV.Core.Update;
 
@@ -29,6 +30,8 @@ internal static class Program
         catch (SkipException e) { skipped++; Console.WriteLine($"  SKIP  {name} ({e.Message})"); }
         catch (Exception e) { failed++; Console.WriteLine($"  FAIL  {name}\n        {e.Message}"); }
     }
+
+    sealed class Ffms2PoolHolder : IDisposable { public Ffms2Pool P { get; } public Ffms2PoolHolder(Ffms2Pool p) { P = p; } public void Dispose() => P.Clear(); }
 
     sealed class SkipException : Exception { public SkipException(string m) : base(m) { } }
 
@@ -660,6 +663,90 @@ internal static class Program
                 var c2 = new Clip { SourceIn = 2, TimelineStart = 10, Length = 2, Speed = 2 };
                 var mc = SubtitleExport.ClipCues(SubtitleExport.ParseSrt("1\n00:00:01,000 --> 00:00:03,000\nA\n\n2\n00:00:03,500 --> 00:00:05,000\nB\n"), c2).ToList();
                 Check(mc.Count == 2 && Math.Abs(mc[0].Start - 10) < 1e-6 && Math.Abs(mc[0].End - 10.5) < 1e-6 && Math.Abs(mc[1].Start - 10.75) < 1e-6, "découpe + vitesse des phrases");
+            });
+            await Run("FFMS2 : index, décodeur persistant, image par instant", async () =>
+            {
+                var lib = new[] { "/usr/lib/x86_64-linux-gnu/libffms2.so.5", "/usr/lib/libffms2.so.5" }.FirstOrDefault(File.Exists);
+                if (lib == null) throw new SkipException("libffms2 absente");
+                Ffms2.Configure(lib);
+                Check(Ffms2.Available(out var ver), "bibliothèque chargée");
+                var cache = Path.Combine(work, "ffidx");
+                using var s1 = new Ffms2Source(a, cache, 180, 2);
+                Check(s1.Width == 640 && s1.Height == 360 && s1.FrameCount >= 100, $"{s1.Width}x{s1.Height}, {s1.FrameCount} images (FFMS2 {ver})");
+                var b0 = s1.GrabBmp(0.2);
+                var b1 = s1.GrabBmp(3.0);
+                Check(b0[0] == 'B' && BitConverter.ToInt32(b0, 18) == 320 && BitConverter.ToInt32(b0, 22) == -180, "BMP 320x180");
+                Check(b0.Length == 54 + 320 * 180 * 4 && !b0.AsSpan(54).SequenceEqual(b1.AsSpan(54)), "deux instants différents → deux images");
+                Check(Directory.GetFiles(cache, "*.ffindex").Length == 1, "index enregistré");
+                Check(b0[54 + 3] == 255, "alpha opaque");
+                // Réserve : indexation en arrière-plan puis source prête.
+                using (var pool = new Ffms2PoolHolder(new Ffms2Pool(Path.Combine(work, "ffidx2"))))
+                {
+                    var first = pool.P.TryGet(a, 180);
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    Ffms2Source? got = first;
+                    while (got == null && sw.Elapsed.TotalSeconds < 20) { await Task.Delay(100); got = pool.P.TryGet(a, 180); }
+                    Check(got != null && got.GrabBmp(1.0).Length > 1000, "réserve : source prête après indexation");
+                    pool.P.MarkBroken(a);
+                    Check(pool.P.TryGet(a, 180) == null, "source marquée défectueuse → repli FFmpeg");
+                }
+                // Relecture de l'index depuis le disque + redimensionnement.
+                using var s2 = new Ffms2Source(a, cache, 90, 2);
+                var b2 = s2.GrabBmp(3.0);
+                Check(BitConverter.ToInt32(b2, 18) == 160, "taille réduite 160x90");
+                // L'image doit ressembler à celle de FFmpeg (même instant, même taille) : écart moyen faible.
+                var raw = Path.Combine(work, "ref.raw");
+                var rr = await ProcessRunner.RunAsync(ff!.FfmpegPath, new[] { "-y", "-v", "error", "-ss", "3.0", "-i", a, "-frames:v", "1", "-vf", "scale=160:90", "-pix_fmt", "bgra", "-f", "rawvideo", raw });
+                Check(rr.ExitCode == 0, "référence FFmpeg");
+                var refb = File.ReadAllBytes(raw);
+                double diff = 0;
+                for (var i = 0; i < refb.Length && 54 + i < b2.Length; i += 4) diff += Math.Abs(refb[i] - b2[54 + i]) + Math.Abs(refb[i + 1] - b2[55 + i]) + Math.Abs(refb[i + 2] - b2[56 + i]);
+                diff /= refb.Length / 4 * 3.0;
+                Check(diff < 12, $"image proche de celle de FFmpeg (écart moyen {diff:0.0}/255)");
+            });
+            await Run("OCR Tesseract : sous-titres PGS → SRT", async () =>
+            {
+                var tess = ExtraTools.FindTesseract(FfTools.DefaultCodecDir);
+                if (tess == null) throw new SkipException("tesseract absent");
+                var script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "make_sup.py"));
+                if (!File.Exists(script)) throw new SkipException("make_sup.py introuvable");
+                var sup = Path.Combine(work, "t.sup");
+                var gen = await ProcessRunner.RunAsync("python3", new[] { script, sup });
+                if (gen.ExitCode != 0 || !File.Exists(sup)) throw new SkipException("python/Pillow absent");
+                // Le .sup brut démarre à 1 s : FFmpeg ramène le début du flux à 0 en remuxant, d'où des instants décalés de -1 s.
+                var mkv = Path.Combine(work, "pgs.mkv");
+                var mx = await ProcessRunner.RunAsync(ff!.FfmpegPath, new[] { "-y", "-v", "error", "-i", a, "-i", sup, "-map", "0:v", "-map", "0:a", "-map", "1", "-c", "copy", mkv });
+                Check(mx.ExitCode == 0, "mkv avec PGS : " + mx.StdErr);
+                var src = await MediaProbe.ProbeAsync(ff, mkv);
+                var st = src.Streams.First(x => x.Kind == TrackKind.Subtitle);
+                Check(st.IsBitmapSubtitle, "flux image détecté");
+                var srt = Path.Combine(work, "ocr.srt");
+                var res = await SubtitleOcr.RunAsync(ff, FfTools.DefaultCodecDir, src, st.Index, srt, "fre");
+                var cues = SubtitleExport.ParseSrt(File.ReadAllText(srt));
+                Check(cues.Count == 3, $"3 sous-titres lus ({cues.Count}, langue {res.Language})");
+                Check(cues[0].Text.Contains("Bonjour") && cues[1].Text.Contains("test d") && cues[2].Text.Contains("fin du film"), "textes : " + string.Join(" | ", cues.Select(c => c.Text)));
+                Check(Math.Abs(cues[0].Start - 0.0) < 0.35 && Math.Abs(cues[1].Start - 3.0) < 0.35 && Math.Abs(cues[2].Start - 7.0) < 0.35, $"débuts {cues[0].Start:0.0}/{cues[1].Start:0.0}/{cues[2].Start:0.0}");
+                Check(Math.Abs(cues[0].End - 2.0) < 0.35 && Math.Abs(cues[2].End - 8.5) < 0.35, $"fins {cues[0].End:0.0}/{cues[2].End:0.0}");
+                var srtSrc = await MediaProbe.ProbeAsync(ff, srt);
+                Check(srtSrc.Duration > 8 && srtSrc.Streams.Count == 1 && srtSrc.Streams[0].Kind == TrackKind.Subtitle && !srtSrc.Streams[0].IsBitmapSubtitle, $"SRT importable avec une durée ({srtSrc.Duration:0.0} s)");
+                Check(SubtitleOcr.TesseractLang("fre") == "fra" && SubtitleOcr.TesseractLang("ger") == "deu" && SubtitleOcr.TesseractLang("xxx") == "eng", "correspondance des langues");
+                Check(SubtitleOcr.CleanText("  |l est   là \n\n- ok ") == "Il est là\n- ok", "nettoyage du texte");
+            });
+            await Run("Outils complémentaires : choix des archives, chemins sûrs", () =>
+            {
+                var assets = new[] { "ffms2-5.0-icl.7z", "ffms2-5.0-msvc.7z", "ffms2-5.0-sdk.7z", "source.zip" }.Select(n => new ReleaseAsset { Name = n, Url = "u/" + n }).ToList();
+                Check(ExtraToolsInstaller.PickFfms2Asset(assets)?.Name == "ffms2-5.0-msvc.7z", "archive MSVC choisie");
+                Check(ExtraToolsInstaller.PickFfms2Asset(new[] { new ReleaseAsset { Name = "readme.txt" } }) == null, "aucune archive Windows");
+                var html = "<a href=\"tesseract-ocr-w64-setup-5.3.1.20230401.exe\">x</a><a href=\"tesseract-ocr-w64-setup-5.5.0.20241111.exe\">y</a><a href=\"tesseract-ocr-w64-setup-v5.3.0.20221214.exe\">z</a><a href=\"tesseract-ocr-w32-setup-v5.9.0.exe\">w</a>";
+                var pick = ExtraToolsInstaller.PickTesseractInstaller(html);
+                Check(pick?.Name == "tesseract-ocr-w64-setup-5.5.0.20241111.exe" && pick.Value.Url.EndsWith(pick.Value.Name), "dernier installateur 64 bits");
+                Check(ExtraToolsInstaller.PickTesseractInstaller("<html></html>") == null, "page sans installateur");
+                var root = Path.Combine(work, "safe");
+                Check(ExtraToolsInstaller.SafeCombine(root, "x64/ffms2.dll").StartsWith(Path.GetFullPath(root)), "chemin interne accepté");
+                var bad = false;
+                try { ExtraToolsInstaller.SafeCombine(root, "../evil.dll"); } catch (InvalidDataException) { bad = true; }
+                Check(bad, "chemin sortant refusé");
+                return Task.CompletedTask;
             });
             await Run("Détection matériel", async () =>
             {

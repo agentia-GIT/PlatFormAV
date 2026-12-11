@@ -13,6 +13,7 @@ using PlatFormAV.Core.Media;
 using PlatFormAV.Core.Models;
 using PlatFormAV.Core.Perf;
 using PlatFormAV.Core.Settings;
+using PlatFormAV.Core.Tools;
 using PlatFormAV.Core.Update;
 
 namespace PlatFormAV.App;
@@ -109,7 +110,76 @@ public partial class MainWindow : Window
         }
         else SetStatus("FFmpeg absent : ouvrez ⚙ > Mises à jour pour l'installer.");
 
-        if (AppState.Settings.AutoCheckUpdates) _ = CheckAppUpdateAsync();
+        if (AppState.Settings.AutoCheckUpdates) { _ = CheckAppUpdateAsync(); _ = CheckExtraToolsAsync(); }
+    }
+
+    /// <summary>Signale (sans interrompre) qu'une mise à jour de FFMS2 ou de Tesseract est disponible, s'ils sont installés.</summary>
+    private async Task CheckExtraToolsAsync()
+    {
+        try
+        {
+            var dir = AppState.CodecDir;
+            var notes = new List<string>();
+            if (ExtraToolsInstaller.Ffms2Status(dir).Installed && await ExtraToolsInstaller.CheckFfms2Async(dir, false) != null) notes.Add("FFMS2");
+            if (ExtraToolsInstaller.TesseractStatus(dir).Installed && await ExtraToolsInstaller.TesseractUpdateAvailableAsync(dir)) notes.Add("Tesseract");
+            if (notes.Count > 0) SetStatus($"Mise à jour disponible : {string.Join(" et ", notes)} (Paramètres › Outils complémentaires).");
+        }
+        catch { /* hors ligne : silence */ }
+    }
+
+    private bool _ocrBusy;
+
+    /// <summary>Reconnaissance du texte des sous-titres image du média sélectionné ; chaque flux donne un fichier SRT importé au chutier.</summary>
+    private async void OnBinOcr(object sender, RoutedEventArgs e)
+    {
+        if (BinList.SelectedItem is not MediaSource src) return;
+        if (_ocrBusy) { SetStatus("Une reconnaissance de texte est déjà en cours."); return; }
+        if (AppState.Tools == null) { SetStatus("FFmpeg est requis (⚙ > Mises à jour)."); return; }
+        if (src.Missing) { SetStatus("Fichier introuvable : clic droit › « Rechercher le fichier… »."); return; }
+        var bitmaps = src.Streams.Where(s => s.IsBitmapSubtitle).ToList();
+        if (bitmaps.Count == 0) { SetStatus("Ce média ne contient pas de sous-titres image."); return; }
+        if (ExtraTools.FindTesseract(AppState.CodecDir) == null)
+        {
+            var r = MessageBox.Show(this, "Tesseract n'est pas installé.\n\nL'ouvrir dans les Paramètres › Outils complémentaires pour l'installer ?",
+                "OCR des sous-titres", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (r == MessageBoxResult.Yes) OnSettings(this, new RoutedEventArgs());
+            return;
+        }
+        _ocrBusy = true;
+        var done = 0;
+        try
+        {
+            foreach (var st in bitmaps)
+            {
+                var label = $"flux {st.Index}" + (st.Language.Length > 0 ? $" [{st.Language}]" : "");
+                var name = Path.GetFileNameWithoutExtension(src.Path) + $".{(st.Language.Length > 0 ? st.Language : "sub")}.{st.Index}.srt";
+                var dir = Path.GetDirectoryName(src.Path)!;
+                var outPath = Path.Combine(dir, name);
+                try { using (File.Create(outPath)) { } File.Delete(outPath); }
+                catch
+                {
+                    dir = Path.Combine(Path.GetDirectoryName(KeyframeDisk.DefaultDir) ?? Path.GetTempPath(), "ocr");
+                    Directory.CreateDirectory(dir);
+                    outPath = Path.Combine(dir, name);
+                }
+                var prog = new Progress<double>(p => ShowProgress(p, $"OCR des sous-titres ({label})…"));
+                SetStatus($"OCR des sous-titres ({label}) : dessin des images puis lecture, cela peut durer plusieurs minutes…");
+                var res = await SubtitleOcr.RunAsync(AppState.Tools, AppState.CodecDir, src, st.Index, outPath, st.Language, prog);
+                SetStatus($"{res.CueCount} sous-titre(s) lus ({label}, langue {res.Language}).");
+                await ImportAsync(new[] { outPath });
+                var imported = Project.Sources.FirstOrDefault(s => string.Equals(s.Path, outPath, StringComparison.OrdinalIgnoreCase));
+                var first = imported?.Streams.FirstOrDefault(s => s.Kind == TrackKind.Subtitle);
+                if (first != null && first.Language.Length == 0) first.Language = st.Language;
+                done++;
+            }
+            AfterEdit();
+            SetStatus($"OCR terminé : {done} fichier(s) SRT ajouté(s) au chutier. Glissez-les sur la table de montage.");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "OCR des sous-titres impossible", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally { _ocrBusy = false; ShowProgress(null, ""); }
     }
 
     private async Task CheckAppUpdateAsync()

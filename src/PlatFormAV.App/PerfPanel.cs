@@ -97,6 +97,10 @@ public sealed class PerfPanel : ScrollViewer
         UiHelpers.Row(b2, "Décodage matériel de l'aperçu", hw, "Utilise la carte graphique pour décoder les originaux 4K/HEVC. Si le décodage matériel échoue sur cette machine, l'application revient au processeur automatiquement. Sans effet sur les proxys.");
         hw.SelectionChanged += (_, _) => { if (!_loading && hw.SelectedItem != null) { Perf.PreviewHwDecode = UiHelpers.Value<string>(hw); Changed?.Invoke(); } };
         _refresh.Add(() => UiHelpers.Select(hw, Perf.PreviewHwDecode));
+        var dec = UiHelpers.Combo(("Automatique (FFMS2 si installé)", "auto"), ("FFmpeg uniquement", "ffmpeg"));
+        UiHelpers.Row(b2, "Décodeur de l'aperçu (originaux)", dec, "FFMS2 garde la vidéo ouverte et un index sur disque : se déplacer dans un original est bien plus rapide qu'avec FFmpeg seul. Il s'installe depuis Paramètres → Outils complémentaires. Tant que l'index d'une vidéo n'est pas prêt, FFmpeg prend le relais.");
+        dec.SelectionChanged += (_, _) => { if (!_loading && dec.SelectedItem != null) { Perf.PreviewDecoder = UiHelpers.Value<string>(dec); Changed?.Invoke(); } };
+        _refresh.Add(() => UiHelpers.Select(dec, Perf.PreviewDecoder));
         var ph = UiHelpers.Combo(("270p (le plus rapide)", 270), ("360p", 360), ("540p (recommandé)", 540), ("720p", 720));
         UiHelpers.Row(b2, "Définition de l'aperçu", ph, "Hauteur des images extraites quand il n'y a pas de proxy. Plus petite = plus rapide. Le bouton « Original » sous l'aperçu affiche la pleine définition à la demande.");
         ph.SelectionChanged += (_, _) => { if (!_loading && ph.SelectedItem != null) { Perf.PreviewHeight = UiHelpers.Value<int>(ph); Changed?.Invoke(); } };

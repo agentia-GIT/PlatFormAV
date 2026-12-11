@@ -14,6 +14,7 @@ public partial class App : Application
         System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
         // Supprime les fichiers *.old laissés par une mise à jour précédente.
         AppUpdater.CleanupOld(AppContext.BaseDirectory);
+        PlatFormAV.Core.Tools.ExtraToolsInstaller.SevenZipExtractor = SevenZip.ExtractAsync;
         DispatcherUnhandledException += (_, ex) =>
         {
             MessageBox.Show(ex.Exception.Message, "PlatFormAV – erreur", MessageBoxButton.OK, MessageBoxImage.Error);

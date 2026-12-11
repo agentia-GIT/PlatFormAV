@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using Microsoft.Win32;
 using PlatFormAV.Core.Hardware;
 using PlatFormAV.Core.Settings;
+using PlatFormAV.Core.Tools;
 using PlatFormAV.Core.Update;
 using static PlatFormAV.App.UiHelpers;
 
@@ -47,6 +48,12 @@ public partial class SettingsWindow : Window
     private readonly TextBlock _ffInfo = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBox _ffDir = Box("", 360);
     private readonly Button _updateFf = new() { Content = "Installer / mettre à jour FFmpeg" };
+    private readonly TextBlock _ffmsInfo = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4) };
+    private readonly TextBlock _tessInfo = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4) };
+    private readonly TextBox _ocrLangs = Box("fra,eng", 200);
+    private readonly Button _updateFfms = new() { Content = "Installer / mettre à jour FFMS2" };
+    private readonly Button _updateTess = new() { Content = "Installer / mettre à jour Tesseract" };
+    private readonly Button _getLangs = new() { Content = "Télécharger les langues" };
     private readonly ProgressBar _prog = new() { Visibility = Visibility.Collapsed, Minimum = 0, Maximum = 1, Margin = new Thickness(0, 6, 0, 0) };
     private UpdateInfo? _pending;
 
@@ -137,6 +144,29 @@ public partial class SettingsWindow : Window
         _updateFf.Click += async (_, _) => await UpdateFfmpegAsync();
         ub.Children.Add(_updateFf);
         ub.Children.Add(_prog);
+
+        // ── Outils complémentaires (portables, dans « codec ») ──
+        var ex2 = Group(Root, "Outils complémentaires (portables)");
+        var xb2 = Body(ex2);
+        xb2.Children.Add(Note("Installés dans le dossier « codec » à côté de l'application, sans installation système. Vous pouvez aussi y déposer les fichiers à la main : codec\\ffms2\\ffms2.dll et codec\\tesseract\\tesseract.exe (avec son dossier tessdata)."));
+        xb2.Children.Add(_ffmsInfo);
+        xb2.Children.Add(Note("FFMS2 : décodeur à accès direct. L'aperçu des vidéos originales (sans proxy) devient bien plus rapide quand on se déplace dans la vidéo."));
+        _updateFfms.Click += async (_, _) => await UpdateFfmsAsync();
+        xb2.Children.Add(_updateFfms);
+        xb2.Children.Add(new Separator { Margin = new Thickness(0, 8, 0, 8) });
+        xb2.Children.Add(_tessInfo);
+        xb2.Children.Add(Note("Tesseract : lit le texte des sous-titres image (PGS, VobSub, DVB) pour en faire des sous-titres texte (SRT). Clic droit sur un média du chutier › « Sous-titres image → texte (OCR) »."));
+        _updateTess.Click += async (_, _) => await UpdateTesseractAsync();
+        xb2.Children.Add(_updateTess);
+        Row(xb2, "Langues de l'OCR", _ocrLangs, "Codes Tesseract séparés par des virgules : fra, eng, deu, spa, ita, por, nld, rus, jpn, chi_sim… Le modèle correspondant à la langue du flux est utilisé.");
+        _getLangs.Click += async (_, _) => await GetLanguagesAsync();
+        xb2.Children.Add(_getLangs);
+        var openCodec = new Button { Content = "Ouvrir le dossier codec" };
+        openCodec.Click += (_, _) =>
+        {
+            try { Directory.CreateDirectory(CodecDir()); System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(CodecDir()) { UseShellExecute = true }); } catch { }
+        };
+        xb2.Children.Add(openCodec);
     }
 
     // ── Chargement / enregistrement des contrôles ──
@@ -167,6 +197,7 @@ public partial class SettingsWindow : Window
         _repo.Text = _s.Repo;
         _autoCheck.IsChecked = _s.AutoCheckUpdates;
         _ffDir.Text = _s.FfmpegDir;
+        _ocrLangs.Text = _s.OcrLanguages;
     }
 
     private void ReadControls()
@@ -195,6 +226,7 @@ public partial class SettingsWindow : Window
         _s.Repo = string.IsNullOrWhiteSpace(_repo.Text) ? "agentia-GIT/PlatFormAV" : _repo.Text.Trim();
         _s.AutoCheckUpdates = _autoCheck.IsChecked == true;
         _s.FfmpegDir = _ffDir.Text.Trim();
+        _s.OcrLanguages = string.IsNullOrWhiteSpace(_ocrLangs.Text) ? "fra,eng" : _ocrLangs.Text.Trim();
     }
 
     private void OnOk(object sender, RoutedEventArgs e)
@@ -256,6 +288,67 @@ public partial class SettingsWindow : Window
         _ffInfo.Text = AppState.Tools != null
             ? $"FFmpeg {AppState.Tools.Version}  ({Path.GetDirectoryName(AppState.Tools.FfmpegPath)})" + (stamp != null ? $"\nBuild installé par l'application : {stamp}" : "")
             : "FFmpeg n'est pas installé.";
+        RefreshExtraText();
+    }
+
+    private void RefreshExtraText()
+    {
+        var f = ExtraToolsInstaller.Ffms2Status(CodecDir());
+        _ffmsInfo.Text = f.Installed ? $"FFMS2 {f.Version}\n{f.Location}" : "FFMS2 n'est pas installé.";
+        var t = ExtraToolsInstaller.TesseractStatus(CodecDir());
+        _tessInfo.Text = t.Installed ? $"Tesseract {t.Version}\n{t.Location}" : "Tesseract n'est pas installé.";
+    }
+
+    private async Task UpdateFfmsAsync()
+    {
+        ReadControls();
+        var dir = CodecDir();
+        Busy(true, 0);
+        try
+        {
+            var present = ExtraToolsInstaller.Ffms2Status(dir).Installed;
+            var info = await ExtraToolsInstaller.CheckFfms2Async(dir, force: !present);
+            if (info == null) { _ffmsInfo.Text += "\nFFMS2 est déjà à jour (ou aucune version publiée)."; return; }
+            // La bibliothèque chargée ne peut pas être remplacée : on referme d'abord les sources ouvertes.
+            PreviewGrabber.ResetFfms();
+            await ExtraToolsInstaller.InstallFfms2Async(info, dir, new Progress<double>(p => Busy(true, p)));
+            AppState.Settings.FfmpegDir = _s.FfmpegDir;
+            AppState.ReloadExtraTools();
+            RefreshExtraText();
+            _ffmsInfo.Text += "\nFFMS2 " + info.Tag + " installé. La bibliothèque sera utilisée au prochain démarrage si elle était déjà chargée.";
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "Installation de FFMS2 impossible", MessageBoxButton.OK, MessageBoxImage.Error); }
+        finally { Busy(false); }
+    }
+
+    private async Task UpdateTesseractAsync()
+    {
+        ReadControls();
+        var dir = CodecDir();
+        Busy(true, 0);
+        try
+        {
+            if (ExtraToolsInstaller.TesseractStatus(dir).Installed && !await ExtraToolsInstaller.TesseractUpdateAvailableAsync(dir))
+            { _tessInfo.Text += "\nTesseract est déjà à jour."; return; }
+            await ExtraToolsInstaller.InstallTesseractAsync(dir, _s.OcrLanguages.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), new Progress<double>(p => Busy(true, p)));
+            RefreshExtraText();
+            _tessInfo.Text += "\nTesseract installé.";
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "Installation de Tesseract impossible", MessageBoxButton.OK, MessageBoxImage.Error); }
+        finally { Busy(false); }
+    }
+
+    private async Task GetLanguagesAsync()
+    {
+        ReadControls();
+        Busy(true, 0);
+        try
+        {
+            await ExtraToolsInstaller.EnsureTessdataAsync(CodecDir(), _s.OcrLanguages.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), new Progress<double>(p => Busy(true, p)));
+            RefreshExtraText();
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "Téléchargement des langues impossible", MessageBoxButton.OK, MessageBoxImage.Error); }
+        finally { Busy(false); }
     }
 
     private string CodecDir() => string.IsNullOrWhiteSpace(_ffDir.Text) ? FfTools_DefaultDir() : _ffDir.Text.Trim();
@@ -265,7 +358,7 @@ public partial class SettingsWindow : Window
     {
         _prog.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         if (p.HasValue) _prog.Value = p.Value;
-        _checkApp.IsEnabled = _updateFf.IsEnabled = !on;
+        _checkApp.IsEnabled = _updateFf.IsEnabled = _updateFfms.IsEnabled = _updateTess.IsEnabled = _getLangs.IsEnabled = !on;
     }
 
     private async Task CheckAppAsync()

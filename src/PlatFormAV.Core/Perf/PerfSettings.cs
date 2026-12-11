@@ -38,6 +38,8 @@ public sealed class PerfSettings
     /// <summary>Décodage matériel pour l'aperçu : « auto » ou « none ».</summary>
     public string PreviewHwDecode { get; set; } = "auto";
     public int PreviewHeight { get; set; } = 540;
+    /// <summary>Décodeur de l'aperçu des originaux : « auto » (FFMS2 s'il est installé) ou « ffmpeg ».</summary>
+    public string PreviewDecoder { get; set; } = "auto";
     public int UndoDepth { get; set; } = 100;
     /// <summary>Plafond du dossier de proxys / cache disque (Go).</summary>
     public int CacheMaxGb { get; set; } = 20;
@@ -55,7 +57,7 @@ public sealed class PerfSettings
     {
         ProxyEnabled = ProxyEnabled, ProxyMode = ProxyMode, ProxyHeight = ProxyHeight, ProxyDir = ProxyDir,
         ProxyDirConfirmed = ProxyDirConfirmed, ProxyAuto = ProxyAuto, ProxyJobs = ProxyJobs, ReserveCores = ReserveCores,
-        FrameCacheMb = FrameCacheMb, MaxPreviewJobs = MaxPreviewJobs, PreviewHwDecode = PreviewHwDecode,
+        FrameCacheMb = FrameCacheMb, MaxPreviewJobs = MaxPreviewJobs, PreviewHwDecode = PreviewHwDecode, PreviewDecoder = PreviewDecoder,
         PreviewHeight = PreviewHeight, UndoDepth = UndoDepth, CacheMaxGb = CacheMaxGb, TempDir = TempDir,
         LastAdvisedLevel = LastAdvisedLevel,
         Proxies = Proxies.Select(p => new ProxyEntry

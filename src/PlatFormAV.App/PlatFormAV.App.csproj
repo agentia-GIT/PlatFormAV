@@ -12,5 +12,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\PlatFormAV.Core\PlatFormAV.Core.csproj" />
+    <PackageReference Include="SharpCompress" Version="0.38.0" />
   </ItemGroup>
 </Project>
