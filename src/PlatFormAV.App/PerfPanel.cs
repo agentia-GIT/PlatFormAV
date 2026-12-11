@@ -146,7 +146,7 @@ public sealed class PerfPanel : ScrollViewer
         if (string.IsNullOrWhiteSpace(Perf.ProxyDir)) { _dirInfo.Text = ""; return; }
         var used = ProxyBuilder.DirSize(Perf.ProxyDir) / 1073741824.0;
         var free = ProxyBuilder.FreeSpace(Perf.ProxyDir) / 1073741824.0;
-        _dirInfo.Text = string.Create(CultureInfo.InvariantCulture, $"Proxys : {used:0.00} Go utilisés · {free:0.0} Go libres sur le disque" + (used > Perf.CacheMaxGb ? " · ⚠ plafond dépassé" : ""))
+        _dirInfo.Text = (FormattableString.Invariant($"Proxys : {used:0.00} Go utilisés · {free:0.0} Go libres sur le disque") + (used > Perf.CacheMaxGb ? " · ⚠ plafond dépassé" : ""))
             + $" · cache d'images : {PreviewGrabber.Cache.Bytes / 1048576} Mo ({PreviewGrabber.Cache.Count} images)";
     }
 
@@ -305,10 +305,10 @@ public sealed class PerfPanel : ScrollViewer
             sb.AppendLine(rec.Summary).AppendLine();
             if (bench.GrabMsOriginal > 0)
             {
-                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Mesure : image d'aperçu en {bench.GrabMsOriginal:0} ms depuis l'original" +
-                    (bench.GrabMsHw > 0 ? $", {bench.GrabMsHw:0} ms avec décodage matériel" : ", décodage matériel indisponible") +
-                    (bench.GrabMsProxy > 0 ? $", {bench.GrabMsProxy:0} ms depuis le proxy" : "") + "."));
-                if (bench.WriteMbPerSec > 0) sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Disque des proxys : environ {bench.WriteMbPerSec:0} Mo/s en écriture."));
+                sb.AppendLine(FormattableString.Invariant($"Mesure : image d'aperçu en {bench.GrabMsOriginal:0} ms depuis l'original") +
+                    (bench.GrabMsHw > 0 ? FormattableString.Invariant($", {bench.GrabMsHw:0} ms avec décodage matériel") : ", décodage matériel indisponible") +
+                    (bench.GrabMsProxy > 0 ? FormattableString.Invariant($", {bench.GrabMsProxy:0} ms depuis le proxy") : "") + ".");
+                if (bench.WriteMbPerSec > 0) sb.AppendLine(FormattableString.Invariant($"Disque des proxys : environ {bench.WriteMbPerSec:0} Mo/s en écriture."));
                 sb.AppendLine();
             }
             foreach (var c in rec.Changes) sb.AppendLine("• " + c);
