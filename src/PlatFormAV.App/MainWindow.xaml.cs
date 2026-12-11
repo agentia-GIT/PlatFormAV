@@ -62,7 +62,7 @@ public partial class MainWindow : Window
         Stage.Project = Project;
         Stage.TransformBegin += () => AppState.Undo.Capture(Project);
         Stage.TransformChanged += () => { MarkDirty(); var c = Stage.SelectedClipId == null ? null : Project.FindClip(Stage.SelectedClipId); if (c != null) SetStatus($"{c.Name} · position {c.PosX:P0} / {c.PosY:P0} · taille {c.Scale:P0}"); };
-        Stage.TransformCommitted += () => MarkDirty();
+        Stage.TransformCommitted += () => { MarkDirty(); UndoBtn.IsEnabled = AppState.Undo.CanUndo; RedoBtn.IsEnabled = AppState.Undo.CanRedo; };
         Stage.ClipPicked += id => Timeline.SelectOnly(new[] { id });
         Stage.LockedEditAttempt += () => SetStatus("Activez « Recompression » (sous l'aperçu) pour déplacer ou redimensionner les vidéos : sans recompression, les flux sont copiés tels quels.");
         Timeline.ViewChanged += SyncScrollBar;
@@ -284,6 +284,8 @@ public partial class MainWindow : Window
         UpdateInspector();
         UpdateTime();
         SchedulePreview();
+        UndoBtn.IsEnabled = AppState.Undo.CanUndo;
+        RedoBtn.IsEnabled = AppState.Undo.CanRedo;
         Dispatcher.BeginInvoke(new Action(ProposeRecompressionIfNeeded), System.Windows.Threading.DispatcherPriority.Background);
     }
 

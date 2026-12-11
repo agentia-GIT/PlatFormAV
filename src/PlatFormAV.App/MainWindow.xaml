@@ -161,14 +161,23 @@
                             <Button Style="{StaticResource GhostBtn}" Content="+" MinWidth="34" ToolTip="Zoom avant (+), centré sur la tête de lecture" Click="OnZoomIn"/>
                             <Button Style="{StaticResource GhostBtn}" Content="Ajuster" ToolTip="Afficher tout le projet" Click="OnFit"/>
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal">
+                        <WrapPanel VerticalAlignment="Center">
                             <TextBlock Text="PISTES" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" Margin="4,0,8,0"/>
                             <Button Style="{StaticResource GhostBtn}" Content="+ Vidéo" ToolTip="Ajouter une piste vidéo" Click="OnAddVideoTrack"/>
                             <Button Style="{StaticResource GhostBtn}" Content="+ Audio" ToolTip="Ajouter une piste audio" Click="OnAddAudioTrack"/>
                             <Border Width="1" Background="{StaticResource Border2}" Margin="8,4"/>
+                            <Button Style="{StaticResource AccentBtn}" Content="✂ Couper" ToolTip="Couper à la tête de lecture (S). Sans sélection : toutes les pistes." Click="OnSplit"/>
+                            <Button Style="{StaticResource GhostBtn}" Content="Supprimer" ToolTip="Supprimer la sélection (Suppr)" Click="OnDelete"/>
+                            <Button Style="{StaticResource GhostBtn}" Content="Supprimer + combler" ToolTip="Supprimer et refermer le vide (Maj+Suppr)" Click="OnRippleDelete"/>
+                            <Button Style="{StaticResource GhostBtn}" Content="Lier / délier" ToolTip="Lier ou délier les clips sélectionnés (vidéo + audio d'une même source)" Click="OnToggleLink"/>
+                            <Button Style="{StaticResource GhostBtn}" Content="Gain…" ToolTip="Gain (dB) du clip audio sélectionné (nécessite un export x265)" Click="OnGain"/>
+                            <Border Width="1" Background="{StaticResource Border2}" Margin="8,4"/>
+                            <Button Style="{StaticResource GhostBtn}" x:Name="UndoBtn" Content="↶" MinWidth="34" ToolTip="Annuler (Ctrl+Z)" Click="OnUndo"/>
+                            <Button Style="{StaticResource GhostBtn}" x:Name="RedoBtn" Content="↷" MinWidth="34" ToolTip="Rétablir (Ctrl+Y)" Click="OnRedo"/>
+                            <Border Width="1" Background="{StaticResource Border2}" Margin="8,4"/>
                             <ToggleButton x:Name="SnapEdgesBtn" Style="{StaticResource ToggleBtn}" Content="Aimant" IsChecked="True" ToolTip="Aimanter aux bords des clips et à la tête de lecture" Click="OnSnapToggle"/>
                             <ToggleButton x:Name="SnapKeyBtn" Style="{StaticResource ToggleBtn}" Content="Images clés" IsChecked="True" ToolTip="Aimanter les coupes vidéo aux images clés (indispensable pour couper sans recompression)" Click="OnSnapToggle"/>
-                        </StackPanel>
+                        </WrapPanel>
                     </DockPanel>
                 </Border>
 
