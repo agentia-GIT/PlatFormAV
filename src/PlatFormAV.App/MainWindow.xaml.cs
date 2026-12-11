@@ -11,6 +11,7 @@ using PlatFormAV.Core.Export;
 using PlatFormAV.Core.Hardware;
 using PlatFormAV.Core.Media;
 using PlatFormAV.Core.Models;
+using PlatFormAV.Core.Perf;
 using PlatFormAV.Core.Settings;
 using PlatFormAV.Core.Update;
 
@@ -68,6 +69,8 @@ public partial class MainWindow : Window
         Timeline.ViewChanged += SyncScrollBar;
         Timeline.SizeChanged += (_, _) => SyncScrollBar();
         AppState.KeyframesChanged += () => Timeline.Refresh();
+        AppState.ApplyPerf();
+        AppState.Proxies.Changed += OnProxyChanged;
         VersionText.Text = "v" + AppUpdater.CurrentVersion();
         UpdateTitle();
         UpdateTime();
@@ -157,7 +160,8 @@ public partial class MainWindow : Window
 
     private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        if (_dirty && !ConfirmDiscard()) e.Cancel = true;
+        if (_dirty && !ConfirmDiscard()) { e.Cancel = true; return; }
+        AppState.Proxies.CancelAll();
     }
 
     private void OnOpenProject(object sender, RoutedEventArgs e)
@@ -171,6 +175,8 @@ public partial class MainWindow : Window
             var missing = p.Sources.Where(s => !File.Exists(s.Path)).Select(s => s.FileName).ToList();
             AppState.Project = p;
             AppState.Undo.Clear();
+            AppState.Proxies.CancelAll();
+            _proxyReadyNotified.Clear();
             Timeline.Project = p;
             _projectPath = dlg.FileName;
             _dirty = false;
@@ -247,6 +253,7 @@ public partial class MainWindow : Window
                 TimelineEditor.AddSource(Project, src, Project.Duration);
                 MarkDirty();
                 foreach (var v in src.Streams.Where(s => s.Kind == TrackKind.Video)) _ = AppState.TryKeyframes(src, v.Index);
+                if (Project.Perf is { ProxyEnabled: true, ProxyAuto: true, ProxyDirConfirmed: true } && src.FirstVideo != null) AppState.Proxies.Enqueue(src);
             }
             catch (Exception ex)
             {
@@ -276,8 +283,10 @@ public partial class MainWindow : Window
         Stage.Editable = Project.Recompress;
         RecompressBtn.IsChecked = Project.Recompress;
         Timeline.Fps = Fps();
+        RefreshProxyInfo();
         BinList.ItemsSource = null;
         BinList.ItemsSource = Project.Sources;
+        CheckPerfLevel();
         Timeline.Refresh();
         SyncScrollBar();
         UpdateStatus();
@@ -506,10 +515,24 @@ public partial class MainWindow : Window
 
     // ───────────────────────── Réglages du projet ─────────────────────────
 
-    private void OnProjectSettings(object sender, RoutedEventArgs e)
+    private void OnProjectSettings(object sender, RoutedEventArgs e) => ShowProjectSettings(false, false);
+    private void OnPerfSettings(object sender, RoutedEventArgs e) => ShowProjectSettings(true, false);
+    private void OnAutoOptimize(object sender, RoutedEventArgs e) => ShowProjectSettings(true, true);
+
+    private void ShowProjectSettings(bool perf, bool auto)
     {
-        var dlg = new ProjectSettingsWindow(Project) { Owner = this };
-        if (dlg.ShowDialog() != true) return;
+        var dlg = new ProjectSettingsWindow(Project, perf, auto) { Owner = this };
+        var ok = dlg.ShowDialog() == true;
+        if (dlg.PerfChanged)
+        {
+            AppState.ApplyPerf();
+            PreviewGrabber.Cache.Clear();
+            MarkDirty();
+            RefreshProxyInfo();
+            AfterEdit();
+            SchedulePreview();
+        }
+        if (!ok) return;
         AppState.Undo.Capture(Project);
         Project.Fps = dlg.Fps;
         Project.Width = dlg.CanvasW;
@@ -518,6 +541,124 @@ public partial class MainWindow : Window
         AfterEdit();
         SetStatus($"Projet : {(Project.Fps > 0 ? Project.Fps.ToString("0.###", CultureInfo.InvariantCulture) + " fps" : "cadence automatique")} · " +
                   (Project.Width > 0 ? $"zone de travail {Project.Width}x{Project.Height}" : "zone de travail automatique"));
+    }
+
+    // ───────────────────────── Performance : proxys et bannière ─────────────────────────
+
+    private readonly System.Windows.Threading.DispatcherTimer _proxyTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
+    private bool _proxyTimerInit;
+    private HashSet<string> _proxyReadyNotified = new();
+
+    private void OnProxyChanged(string id)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!_proxyTimerInit)
+            {
+                _proxyTimerInit = true;
+                _proxyTimer.Tick += (_, _) =>
+                {
+                    _proxyTimer.Stop();
+                    RefreshProxyInfo();
+                    BinList.Items.Refresh();
+                };
+            }
+            if (!_proxyTimer.IsEnabled) _proxyTimer.Start();
+            var s = Project.Source(id);
+            if (s != null && AppState.Proxies.StatusOf(s).State == ProxyState.Ready && _proxyReadyNotified.Add(id))
+            {
+                MarkDirty();
+                PreviewGrabber.Cache.Clear();
+                SchedulePreview();
+                SetStatus($"Proxy prêt : {s.FileName}");
+            }
+        });
+    }
+
+    private void RefreshProxyInfo()
+    {
+        var perf = Project.Perf;
+        foreach (var s in Project.Sources)
+        {
+            if (s.FirstVideo == null) { s.ProxyInfo = ""; continue; }
+            var (st, prog, err) = AppState.Proxies.StatusOf(s);
+            s.ProxyInfo = st switch
+            {
+                ProxyState.Ready => ProxyBuilder.PathIfValid(perf, s) is { } path
+                    ? $"Proxy {perf[s.Id]?.Height ?? 540}p prêt · {new FileInfo(path).Length / 1048576} Mo"
+                    : (ProxyBuilder.IsValid(perf, s, perf[s.Id], out _) ? "Proxy prêt (désactivé dans le projet)" : ""),
+                ProxyState.Building => $"Proxy en cours… {prog:P0}",
+                ProxyState.Queued => "Proxy en attente…",
+                ProxyState.Failed => "⚠ Proxy impossible : " + err,
+                _ => "",
+            };
+        }
+    }
+
+    private void OnBinProxyCreate(object sender, RoutedEventArgs e)
+    {
+        if (BinList.SelectedItem is not MediaSource src) return;
+        if (src.FirstVideo == null) { SetStatus("Ce média n'a pas de vidéo."); return; }
+        if (!PerfPanel.EnsureProxyDir(this, Project)) return;
+        Project.Perf.ProxyEnabled = true;
+        _proxyReadyNotified.Remove(src.Id);
+        AppState.Proxies.Enqueue(src);
+        MarkDirty();
+        SetStatus($"Création du proxy {Project.Perf.ProxyHeight}p de {src.FileName} en arrière-plan…");
+    }
+
+    private void OnBinProxyDelete(object sender, RoutedEventArgs e)
+    {
+        if (BinList.SelectedItem is not MediaSource src) return;
+        AppState.Proxies.Cancel(src.Id);
+        ProxyBuilder.Delete(Project.Perf, src.Id);
+        _proxyReadyNotified.Remove(src.Id);
+        MarkDirty();
+        RefreshProxyInfo();
+        BinList.Items.Refresh();
+        PreviewGrabber.Cache.Clear();
+        SchedulePreview();
+    }
+
+    private void OnFullToggle(object sender, RoutedEventArgs e)
+    {
+        AppState.FullFrame = FullBtn.IsChecked == true;
+        SetStatus(AppState.FullFrame ? "Aperçu plein format : image d'origine, sans proxy ni réduction." : "Aperçu fluide (proxy et cache).");
+        SchedulePreview();
+    }
+
+    private int _bannerLevelShown = -1;
+
+    private void CheckPerfLevel()
+    {
+        try
+        {
+            var m = ProjectMetrics.Measure(Project);
+            var perf = Project.Perf;
+            if (m.Level >= 1 && m.Level > perf.LastAdvisedLevel && m.Level != _bannerLevelShown && !(perf.ProxyEnabled && perf.ProxyAuto))
+            {
+                _bannerLevelShown = m.Level;
+                PerfBannerText.Text = $"Projet volumineux ({m.LevelName.ToLowerInvariant()} : {m.Clips} clips, {m.SourceHours:0.0} h de sources). Activer le mode fluide (proxys, cache, mémoire) ?";
+                PerfBanner.Visibility = Visibility.Visible;
+            }
+            else if (m.Level == 0) { PerfBanner.Visibility = Visibility.Collapsed; _bannerLevelShown = -1; }
+        }
+        catch { /* la bannière est facultative */ }
+    }
+
+    private void OnBannerOptimize(object sender, RoutedEventArgs e)
+    {
+        PerfBanner.Visibility = Visibility.Collapsed;
+        Project.Perf.LastAdvisedLevel = ProjectMetrics.Measure(Project).Level;
+        MarkDirty();
+        ShowProjectSettings(true, true);
+    }
+
+    private void OnBannerDismiss(object sender, RoutedEventArgs e)
+    {
+        PerfBanner.Visibility = Visibility.Collapsed;
+        Project.Perf.LastAdvisedLevel = ProjectMetrics.Measure(Project).Level;
+        MarkDirty();
     }
 
     private void OnSnapToggle(object sender, RoutedEventArgs e)
@@ -684,7 +825,7 @@ public partial class MainWindow : Window
             }
 
             var grabs = await Task.WhenAll(active.Select(a =>
-                FrameGrabber.GrabAsync(tools, a.src.Path, a.clip.SrcAt(t), ct)));
+                PreviewGrabber.GrabAsync(tools, a.src, a.clip.SrcAt(t), AppState.FullFrame, ct)));
             if (ct.IsCancellationRequested) return;
 
             var layers = new List<PreviewStage.Layer>();
@@ -919,7 +1060,9 @@ public partial class MainWindow : Window
     {
         if (AppState.Tools == null) { SetStatus("FFmpeg est requis pour exporter (⚙ > Mises à jour)."); return; }
         if (Project.Duration <= 0) { SetStatus("La timeline est vide."); return; }
-        new ExportWindow { Owner = this }.ShowDialog();
+        AppState.Proxies.Paused = true;
+        try { new ExportWindow { Owner = this }.ShowDialog(); }
+        finally { AppState.Proxies.Paused = false; }
     }
 
     private void OnSettings(object sender, RoutedEventArgs e)

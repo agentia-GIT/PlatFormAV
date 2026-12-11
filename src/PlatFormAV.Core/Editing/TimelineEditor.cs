@@ -364,48 +364,67 @@ public static class TimelineEditor
     }
 }
 
-/// <summary>Annuler / rétablir par instantanés du projet.</summary>
+/// <summary>Annuler / rétablir par instantanés du projet (compressés en gzip, profondeur réglable).</summary>
 public sealed class UndoStack
 {
-    private readonly Stack<string> _undo = new();
-    private readonly Stack<string> _redo = new();
-    private const int Max = 200;
+    private readonly LinkedList<byte[]> _undo = new();
+    private readonly Stack<byte[]> _redo = new();
+
+    /// <summary>Nombre maximal d'instantanés conservés (10 à 500).</summary>
+    public int MaxDepth { get; set; } = 100;
 
     public bool CanUndo => _undo.Count > 0;
     public bool CanRedo => _redo.Count > 0;
+    public int Count => _undo.Count;
+    public long Bytes => _undo.Sum(b => (long)b.Length) + _redo.Sum(b => (long)b.Length);
+
+    private static byte[] Pack(Project p)
+    {
+        using var ms = new MemoryStream();
+        using (var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionLevel.Fastest, true))
+        {
+            var raw = System.Text.Encoding.UTF8.GetBytes(p.ToJson());
+            gz.Write(raw, 0, raw.Length);
+        }
+        return ms.ToArray();
+    }
+
+    private static Project Unpack(byte[] data)
+    {
+        using var gz = new System.IO.Compression.GZipStream(new MemoryStream(data), System.IO.Compression.CompressionMode.Decompress);
+        using var sr = new StreamReader(gz, System.Text.Encoding.UTF8);
+        return Project.FromJson(sr.ReadToEnd());
+    }
 
     /// <summary>À appeler AVANT chaque modification.</summary>
     public void Capture(Project p)
     {
-        _undo.Push(p.ToJson());
+        _undo.AddLast(Pack(p));
         _redo.Clear();
-        if (_undo.Count > Max)
-        {
-            // _undo énumère du plus récent au plus ancien : on garde les Max plus récents.
-            var keep = Enumerable.Reverse(_undo.Take(Max).ToArray()).ToArray();
-            _undo.Clear();
-            foreach (var s in keep) _undo.Push(s);
-        }
+        var max = Math.Clamp(MaxDepth, 10, 500);
+        while (_undo.Count > max) _undo.RemoveFirst();
     }
 
     public bool Undo(Project p)
     {
         if (_undo.Count == 0) return false;
-        _redo.Push(p.ToJson());
-        p.CopyFrom(Project.FromJson(_undo.Pop()));
+        _redo.Push(Pack(p));
+        var last = _undo.Last!.Value;
+        _undo.RemoveLast();
+        p.CopyFrom(Unpack(last));
         return true;
     }
 
     public bool Redo(Project p)
     {
         if (_redo.Count == 0) return false;
-        _undo.Push(p.ToJson());
-        p.CopyFrom(Project.FromJson(_redo.Pop()));
+        _undo.AddLast(Pack(p));
+        p.CopyFrom(Unpack(_redo.Pop()));
         return true;
     }
 
     /// <summary>Retire le dernier instantané (action annulée avant toute modification).</summary>
-    public void DropLast() { if (_undo.Count > 0) _undo.Pop(); }
+    public void DropLast() { if (_undo.Count > 0) _undo.RemoveLast(); }
 
     public void Clear() { _undo.Clear(); _redo.Clear(); }
 }

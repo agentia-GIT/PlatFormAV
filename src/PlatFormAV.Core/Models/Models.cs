@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using PlatFormAV.Core.Perf;
 
 namespace PlatFormAV.Core.Models;
 
@@ -73,6 +74,8 @@ public sealed class MediaSource
         }
     }
 
+    /// <summary>Texte d'état du proxy affiché dans le panneau médias (renseigné par l'application).</summary>
+    [JsonIgnore] public string ProxyInfo { get; set; } = "";
     [JsonIgnore] public string FileName => System.IO.Path.GetFileName(Path);
     /// <summary>Vrai si le fichier a été déplacé ou supprimé.</summary>
     [JsonIgnore] public bool Missing => !System.IO.File.Exists(Path);
@@ -144,6 +147,8 @@ public sealed class Project
     /// <summary>Zone de travail vidéo (0 = la plus grande vidéo). Sert au retour écran et à l'export x265.</summary>
     public int Width { get; set; }
     public int Height { get; set; }
+    /// <summary>Réglages de performance (proxys, cache, mémoire) : sauvegardés avec le projet, hors annuler/rétablir.</summary>
+    public PerfSettings Perf { get; set; } = new();
     public List<MediaSource> Sources { get; set; } = new();
     public List<Track> Tracks { get; set; } = new();
 

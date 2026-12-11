@@ -6,6 +6,7 @@ using PlatFormAV.Core.Export;
 using PlatFormAV.Core.Hardware;
 using PlatFormAV.Core.Media;
 using PlatFormAV.Core.Models;
+using PlatFormAV.Core.Perf;
 using PlatFormAV.Core.Settings;
 using PlatFormAV.Core.Update;
 
@@ -512,6 +513,95 @@ internal static class Program
                 Check(cancelled, "annulé");
                 Check(!File.Exists(o.OutputPath), "sortie partielle supprimée");
                 Check(plan.TempDir == null || !Directory.Exists(plan.TempDir), "temporaires nettoyés");
+            });
+            await Run("Proxy 540p : création, validité, projet", async () =>
+            {
+                var (proj, _) = await Load(a);
+                var src = proj.Sources[0];
+                proj.Perf.ProxyEnabled = true;
+                proj.Perf.ProxyDir = Path.Combine(work, "proxies");
+                Check(ProxyBuilder.PathIfValid(proj.Perf, src) == null, "pas de proxy au départ");
+                var q = new ProxyQueue(() => proj, () => ff, () => null);
+                q.Enqueue(src);
+                for (var i = 0; i < 300 && q.StatusOf(src).State != ProxyState.Ready && q.StatusOf(src).State != ProxyState.Failed; i++) await Task.Delay(100);
+                Check(q.StatusOf(src).State == ProxyState.Ready, "proxy prêt : " + q.StatusOf(src).Error);
+                var path = ProxyBuilder.PathIfValid(proj.Perf, src);
+                Check(path != null, "proxy valide");
+                var pr = await MediaProbe.ProbeAsync(ff!, path!);
+                Check(pr.FirstVideo!.Height == 540 && pr.FirstVideo.Width == 960, $"540p ({pr.FirstVideo.Width}x{pr.FirstVideo.Height})");
+                Check(Math.Abs(pr.FirstVideo.Fps - src.FirstVideo!.Fps) < 0.01, "même cadence");
+                Check(pr.Streams.All(x => x.Kind == TrackKind.Video), "vidéo seule");
+                var kf = await KeyframeIndex.LoadAsync(ff!, path!, pr.FirstVideo.Index, pr.StartTime);
+                Check(kf.Times.Length >= 40, $"proxy image par image ({kf.Times.Length} images clés)");
+                // Persistance dans le fichier projet, hors annuler/rétablir.
+                var back = Project.FromJson(proj.ToJson());
+                Check(back.Perf.Proxies.Count == 1 && back.Perf.ProxyDir == proj.Perf.ProxyDir, "proxy sauvegardé dans le projet");
+                // Source modifiée => proxy invalide.
+                var copy = Path.Combine(work, "copie_src.mkv"); File.Copy(a, copy, true);
+                File.AppendAllText(copy, "x");
+                var s2 = new MediaSource { Id = src.Id, Path = copy, Duration = src.Duration };
+                Check(!ProxyBuilder.IsValid(proj.Perf, s2, proj.Perf[src.Id], out _), "source changée => invalide");
+                // Annuler ne touche pas aux réglages de performance.
+                var u = new UndoStack();
+                u.Capture(proj);
+                proj.Perf.FrameCacheMb = 999;
+                u.Undo(proj);
+                Check(proj.Perf.FrameCacheMb == 999 && proj.Perf.Proxies.Count == 1, "annuler laisse Perf intact");
+            });
+            await Run("Proxy : transfert et redirection de dossier", async () =>
+            {
+                var (proj, _) = await Load(a);
+                var src = proj.Sources[0];
+                proj.Perf.ProxyEnabled = true;
+                proj.Perf.ProxyDir = Path.Combine(work, "px_old");
+                var e = await ProxyBuilder.CreateAsync(ff!, null, proj.Perf, src, null, CancellationToken.None);
+                proj.Perf.Proxies.Add(e);
+                var dst = Path.Combine(work, "px_new");
+                var n = await ProxyBuilder.TransferAsync(proj.Perf, dst, null, CancellationToken.None);
+                Check(n == 1 && File.Exists(Path.Combine(dst, e.FileName)) && !File.Exists(Path.Combine(work, "px_old", e.FileName)), "fichier déplacé");
+                Check(ProxyBuilder.PathIfValid(proj.Perf, src) != null, "proxy toujours valide après transfert");
+                // Redirection : on déplace à la main puis on pointe le nouveau dossier.
+                var third = Path.Combine(work, "px_third"); Directory.CreateDirectory(third);
+                File.Move(Path.Combine(dst, e.FileName), Path.Combine(third, e.FileName));
+                Check(ProxyBuilder.PathIfValid(proj.Perf, src) == null, "ancien dossier vide => invalide");
+                var found = ProxyBuilder.Redirect(proj.Perf, third);
+                Check(found == 1 && ProxyBuilder.PathIfValid(proj.Perf, src) != null, "redirection retrouve le proxy");
+                Check(ProxyBuilder.DeleteAll(proj.Perf) == 1 && proj.Perf.Proxies.Count == 0, "suppression des proxys");
+            });
+            await Run("Cache d'images, undo gzip, index d'images clés disque", async () =>
+            {
+                var fc = new FrameCache { BudgetBytes = 1000 };
+                for (var i = 0; i < 20; i++) fc.Put("k" + i, new byte[100]);
+                Check(fc.Bytes <= 1000 && fc.Count == 10, $"éviction LRU ({fc.Count})");
+                Check(fc.TryGet("k19") != null && fc.TryGet("k0") == null, "récents gardés, anciens évincés");
+                Check(FrameCache.Key("x", 1.0, 540, 25) == FrameCache.Key("x", 1.01, 540, 25), "même image => même clé");
+                var (proj, kf) = await Load(a);
+                var u = new UndoStack { MaxDepth = 10 };
+                for (var i = 0; i < 25; i++) { u.Capture(proj); proj.Name = "n" + i; }
+                Check(u.Count == 10, "profondeur respectée");
+                Check(u.Undo(proj) && proj.Name == "n23", "annuler restaure l'état précédent (" + proj.Name + ")");
+                var dir = Path.Combine(work, "kfi");
+                var src = proj.Sources[0];
+                var idx = await KeyframeIndex.LoadAsync(ff!, src.Path, src.FirstVideo!.Index, src.StartTime);
+                KeyframeDisk.Save(dir, src, src.FirstVideo.Index, idx);
+                var again = KeyframeDisk.TryLoad(dir, src, src.FirstVideo.Index);
+                Check(again != null && again.Times.Length == idx.Times.Length && again.Times[1] == idx.Times[1], "index relu depuis le disque");
+            });
+            await Run("Conseiller de performance", async () =>
+            {
+                var (proj, _) = await Load(a);
+                var m = ProjectMetrics.Measure(proj);
+                Check(m.Level == 0, "petit projet = léger");
+                var hw = new HardwareProfile { LogicalCores = 16, TotalRamMb = 32768 };
+                var big = new ProjectMetrics { Clips = 200, VideoTracks = 2, Sources = 20, SourceHours = 3, MaxHeight = 2160, TotalGb = 80, VideoSources = 20 };
+                Check(big.Level == 2, "gros projet = lourd");
+                var rec = PerfAdvisor.Recommend(proj, big, hw, null, Path.Combine(work, "px_rec"));
+                Check(rec.WantProxies && rec.Settings.ProxyEnabled && rec.Settings.ProxyAuto, "proxys conseillés");
+                Check(rec.Settings.FrameCacheMb > proj.Perf.FrameCacheMb && rec.Settings.MaxPreviewJobs >= 2, "mémoire et aperçus augmentés");
+                PerfAdvisor.Apply(proj.Perf, rec.Settings);
+                Check(proj.Perf.ProxyEnabled && proj.Perf.ProxyDir.EndsWith("px_rec"), "réglages appliqués");
+                var bench = await PerfAdvisor.BenchmarkAsync(ff!, proj, Path.Combine(work, "px_rec"), CancellationToken.None);
+                Check(bench.GrabMsOriginal > 0 && bench.WriteMbPerSec > 0, "mesure réelle");
             });
             await Run("Détection matériel", async () =>
             {

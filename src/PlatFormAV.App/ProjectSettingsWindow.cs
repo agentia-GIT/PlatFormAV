@@ -22,14 +22,18 @@ public sealed class ProjectSettingsWindow : Window
         public override string ToString() => Label;
     }
 
-    public ProjectSettingsWindow(Project p)
+    private readonly PerfPanel _perf;
+    /// <summary>Vrai si un réglage de performance a changé (ils s'appliquent immédiatement).</summary>
+    public bool PerfChanged { get; private set; }
+
+    public ProjectSettingsWindow(Project p, bool startOnPerf = false, bool runAuto = false)
     {
         Title = "Réglages du projet";
         Background = (System.Windows.Media.Brush)Application.Current.FindResource("Bg");
         Foreground = (System.Windows.Media.Brush)Application.Current.FindResource("Fg");
-        Width = 520;
-        SizeToContent = SizeToContent.Height;
-        ResizeMode = ResizeMode.NoResize;
+        Width = 700;
+        Height = Math.Min(760, SystemParameters.WorkArea.Height - 40);
+        ResizeMode = ResizeMode.CanResize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
         var srcFps = p.Sources.SelectMany(s => s.Streams).Where(s => s.Kind == TrackKind.Video && s.Fps > 0).Select(s => Math.Round(s.Fps, 3)).Distinct().ToList();
@@ -88,6 +92,14 @@ public sealed class ProjectSettingsWindow : Window
         buttons.Children.Add(ok);
         buttons.Children.Add(cancel);
         sp.Children.Add(buttons);
-        Content = sp;
+        var tabs = new TabControl { Margin = new Thickness(8) };
+        tabs.Items.Add(new TabItem { Header = "Général", Content = new ScrollViewer { Content = sp, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } });
+        _perf = new PerfPanel(p, this);
+        _perf.Changed += () => PerfChanged = true;
+        tabs.Items.Add(new TabItem { Header = "Performance", Content = _perf });
+        if (startOnPerf || runAuto) tabs.SelectedIndex = 1;
+        Content = tabs;
+        Closed += (_, _) => _perf.CancelWork();
+        if (runAuto) Loaded += async (_, _) => await _perf.AutoOptimizeAsync();
     }
 }

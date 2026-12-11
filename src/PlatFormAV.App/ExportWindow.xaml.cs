@@ -215,6 +215,7 @@ public partial class ExportWindow : Window
     private ExportOptions BuildOptions()
     {
         var o = ExportOptions.From(AppState.Settings);
+        if (!string.IsNullOrWhiteSpace(AppState.Project.Perf.TempDir)) o.TempDir = AppState.Project.Perf.TempDir;
         o.OutputPath = _output.Text.Trim();
         o.Mode = _encode.IsChecked == true ? ExportMode.EncodeX265 : ExportMode.Lossless;
         o.Container = Value<ContainerFormat>(_container);

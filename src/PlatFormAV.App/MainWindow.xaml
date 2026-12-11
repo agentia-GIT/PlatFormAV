@@ -55,6 +55,8 @@
                                 </MenuItem>
                                 <MenuItem Header="Projet">
                                     <MenuItem Header="Réglages : cadence et zone de travail…" Click="OnProjectSettings"/>
+                                <MenuItem Header="Performance : proxys, mémoire, cache…" Click="OnPerfSettings"/>
+                                <MenuItem Header="⚡ Optimisation automatique du projet…" Click="OnAutoOptimize"/>
                                 </MenuItem>
                                 <Separator/>
                                 <MenuItem Header="Paramètres…" Click="OnSettings"/>
@@ -81,6 +83,9 @@
                         <ListBox.ContextMenu>
                             <ContextMenu>
                                 <MenuItem Header="Ajouter à la timeline" Click="OnBinAdd"/>
+                                <MenuItem Header="Créer le proxy 540p" Click="OnBinProxyCreate"/>
+                                <MenuItem Header="Supprimer le proxy" Click="OnBinProxyDelete"/>
+                                <Separator/>
                                 <MenuItem Header="Rechercher le fichier…" Click="OnBinRelink"/>
                                 <MenuItem Header="Rechercher dans un dossier…" Click="OnBinRelinkFolder"/>
                                 <Separator/>
@@ -93,6 +98,7 @@
                                     <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                                     <TextBlock Text="{Binding Path}" Foreground="{StaticResource Muted}" FontSize="10" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
                                     <TextBlock Text="{Binding InfoLines}" Foreground="#9AA3B8" FontSize="10.5" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                    <TextBlock Text="{Binding ProxyInfo}" Foreground="#35E0C8" FontSize="10.5" TextWrapping="Wrap" Margin="0,3,0,0"/>
                                     <TextBlock Text="⚠ Fichier introuvable — clic droit › Rechercher" Foreground="#FFB454" FontSize="10.5" Margin="0,3,0,0" Visibility="Collapsed" x:Name="MissingText"/>
                                 </StackPanel>
                                 <DataTemplate.Triggers>
@@ -121,6 +127,14 @@
                                 <TextBlock x:Name="PreviewHint" Text="Glissez des fichiers ici ou cliquez sur « Importer… »" Foreground="{StaticResource Muted}"
                                            FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
+                            <Border x:Name="PerfBanner" Visibility="Collapsed" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="12" Padding="14,8"
+                                    Background="#1C1A38" BorderBrush="{StaticResource Accent}" BorderThickness="1" CornerRadius="10">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock x:Name="PerfBannerText" Foreground="{StaticResource Fg}" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="520"/>
+                                    <Button Content="Optimiser" Margin="12,0,0,0" Padding="10,3" Click="OnBannerOptimize"/>
+                                    <Button Content="Plus tard" Margin="6,0,0,0" Padding="10,3" Click="OnBannerDismiss"/>
+                                </StackPanel>
+                            </Border>
                         </Grid>
                     </Border>
                     <Border Grid.Row="1" BorderBrush="{StaticResource Border}" BorderThickness="0,1,0,0" Padding="14,9">
@@ -128,6 +142,8 @@
                             <TextBlock DockPanel.Dock="Right" x:Name="TimeText" VerticalAlignment="Center" FontFamily="Cascadia Mono, Consolas" FontSize="19" Foreground="White"/>
                             <ToggleButton DockPanel.Dock="Left" x:Name="RecompressBtn" Style="{StaticResource ToggleBtn}" Content="Recompression" VerticalAlignment="Center"
                                           ToolTip="Mode recompression (x265) : composez les pistes vidéo dans le retour écran. Déplacez le clip sélectionné à la souris, redimensionnez-le par les coins ou la molette, double-clic pour recentrer." Click="OnRecompressToggle"/>
+                            <ToggleButton DockPanel.Dock="Left" x:Name="FullBtn" Style="{StaticResource ToggleBtn}" Content="Original" VerticalAlignment="Center" Margin="6,0,0,0"
+                                          ToolTip="Voir l'original : affiche l'image en pleine définition, sans proxy ni réduction (plus lent). Décochez pour revenir à l'aperçu fluide." Click="OnFullToggle"/>
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                                 <Button Style="{StaticResource TransportBtn}" Content="⏮" FontSize="15" ToolTip="Image clé précédente (Ctrl+←)" Click="OnPrevKey"/>
                                 <Button Style="{StaticResource TransportBtn}" Content="◀" ToolTip="Image précédente (←)" Click="OnPrevFrame"/>
