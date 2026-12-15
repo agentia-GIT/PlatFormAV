@@ -178,7 +178,7 @@ public static class PreviewGrabber
     public static async Task<byte[]?> GrabAsync(FfTools ff, MediaSource src, double srcTime, bool full, CancellationToken ct)
     {
         var proxy = full ? null : ProxyBuilder.PathIfValid(_perf, src);
-        var height = full ? 0 : (proxy != null ? 540 : Math.Max(120, _perf.PreviewHeight));
+        var height = full ? 0 : (proxy != null ? (_perf[src.Id]?.Height ?? _perf.ProxyHeight) : Math.Max(120, _perf.PreviewHeight));
         var fps = src.FirstVideo?.Fps ?? 25;
         var key = FrameCache.Key(proxy ?? src.Path, srcTime, height, fps);
         var hit = Cache.TryGet(key);

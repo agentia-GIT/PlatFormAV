@@ -18,18 +18,20 @@ public static class ProxyBuilder
         return $"{name}_{hash}_{height}p_{mode}.mkv";
     }
 
-    /// <summary>Arguments ffmpeg d'un proxy vidéo seule : 540p, même cadence, image par image (« intra ») ou GOP court (« light »).</summary>
+    /// <summary>Arguments ffmpeg d'un proxy vidéo seule : basse définition, même cadence, image par image (« intra ») ou GOP court (« light »).</summary>
     public static string[] BuildArgs(MediaSource s, StreamInfo v, string output, int height, string mode, bool nvenc, int threads)
     {
         var fps = v.Fps > 0 ? Fmt.FpsRational(v.Fps) : "25";
-        var gop = mode == "light" ? "12" : "1";
+        // compact : le plus petit (aperçu seulement) ; light : GOP court plus net ; intra : image par image (gros fichiers).
+        var gop = mode switch { "intra" => "1", "light" => "12", _ => "15" };
+        var q = mode switch { "intra" => "30", "light" => "32", _ => "35" };
         var a = new List<string> { "-y", "-hide_banner", "-nostats", "-progress", "pipe:1", "-i", s.Path, "-map", $"0:{v.Index}" };
         a.AddRange(new[] { "-vf", $"scale=-2:{height}:flags=bilinear,fps={fps},format=yuv420p" });
         if (nvenc)
-            a.AddRange(new[] { "-c:v", "h264_nvenc", "-preset", "p1", "-rc", "constqp", "-qp", "26", "-g", gop, "-bf", "0" });
+            a.AddRange(new[] { "-c:v", "h264_nvenc", "-preset", "p1", "-rc", "constqp", "-qp", q, "-g", gop, "-bf", "0" });
         else
         {
-            a.AddRange(new[] { "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-g", gop, "-bf", "0", "-sc_threshold", "0" });
+            a.AddRange(new[] { "-c:v", "libx264", "-preset", "veryfast", "-crf", q, "-g", gop, "-bf", "0", "-sc_threshold", "0", "-tune", "fastdecode" });
             if (threads > 0) a.AddRange(new[] { "-threads", threads.ToString(CultureInfo.InvariantCulture) });
         }
         a.AddRange(new[] { "-an", "-sn", "-map_metadata", "-1", "-f", "matroska", output });

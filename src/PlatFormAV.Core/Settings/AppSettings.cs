@@ -12,10 +12,10 @@ public sealed class AppSettings
 {
     // ── Matériel ───────────────────────────────────────────────
     public OptimizationProfile Profile { get; set; } = OptimizationProfile.Balanced;
-    public VideoEncoder Encoder { get; set; } = VideoEncoder.Auto;
+    public VideoEncoder Encoder { get; set; } = VideoEncoder.X265Cpu;
     /// <summary>0 = automatique.</summary>
     public int Threads { get; set; }
-    public string X265Preset { get; set; } = "medium";
+    public string X265Preset { get; set; } = "slow";
     /// <summary>none | auto | cuda | d3d11va | dxva2 | qsv</summary>
     public string HwDecode { get; set; } = "auto";
     /// <summary>Normal | BelowNormal | High</summary>
@@ -32,10 +32,10 @@ public sealed class AppSettings
     public ContainerFormat Container { get; set; } = ContainerFormat.Mkv;
     public RateMode RateMode { get; set; } = RateMode.MatchSource;
     /// <summary>Débit cible = débit de la source × ce facteur (≥ 1 pour ne jamais descendre sous la source).</summary>
-    public double BitrateFactor { get; set; } = 1.05;
-    public int Crf { get; set; } = 16;
+    public double BitrateFactor { get; set; } = 1.10;
+    public int Crf { get; set; } = 14;
     public bool TenBit { get; set; } = true;
-    public bool TwoPass { get; set; }
+    public bool TwoPass { get; set; } = true;
     public bool AudioCopyWhenPossible { get; set; } = true;
     /// <summary>auto | flac | aac | ac3 | eac3</summary>
     public string AudioCodec { get; set; } = "auto";

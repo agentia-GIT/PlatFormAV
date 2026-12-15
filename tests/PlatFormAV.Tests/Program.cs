@@ -517,7 +517,7 @@ internal static class Program
                 Check(!File.Exists(o.OutputPath), "sortie partielle supprimée");
                 Check(plan.TempDir == null || !Directory.Exists(plan.TempDir), "temporaires nettoyés");
             });
-            await Run("Proxy 540p : création, validité, projet", async () =>
+            await Run("Proxy 360p compact : création, validité, projet", async () =>
             {
                 var (proj, _) = await Load(a);
                 var src = proj.Sources[0];
@@ -531,11 +531,12 @@ internal static class Program
                 var path = ProxyBuilder.PathIfValid(proj.Perf, src);
                 Check(path != null, "proxy valide");
                 var pr = await MediaProbe.ProbeAsync(ff!, path!);
-                Check(pr.FirstVideo!.Height == 540 && pr.FirstVideo.Width == 960, $"540p ({pr.FirstVideo.Width}x{pr.FirstVideo.Height})");
+                Check(pr.FirstVideo!.Height == 360, $"360p ({pr.FirstVideo.Width}x{pr.FirstVideo.Height})");
+                Check(new FileInfo(path!).Length < new FileInfo(src.Path).Length / 2, $"proxy compact : {new FileInfo(path!).Length / 1024} Ko contre {new FileInfo(src.Path).Length / 1024} Ko");
                 Check(Math.Abs(pr.FirstVideo.Fps - src.FirstVideo!.Fps) < 0.01, "même cadence");
                 Check(pr.Streams.All(x => x.Kind == TrackKind.Video), "vidéo seule");
                 var kf = await KeyframeIndex.LoadAsync(ff!, path!, pr.FirstVideo.Index, pr.StartTime);
-                Check(kf.Times.Length >= 40, $"proxy image par image ({kf.Times.Length} images clés)");
+                Check(kf.Times.Length >= 20 && kf.Times.Length <= 80, $"GOP de 15 images ({kf.Times.Length} images clés)");
                 // Persistance dans le fichier projet, hors annuler/rétablir.
                 var back = Project.FromJson(proj.ToJson());
                 Check(back.Perf.Proxies.Count == 1 && back.Perf.ProxyDir == proj.Perf.ProxyDir, "proxy sauvegardé dans le projet");

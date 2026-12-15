@@ -33,7 +33,7 @@ public partial class SettingsWindow : Window
 
     private readonly ComboBox _container = Combo(("MKV (recommandé, accepte tous les codecs)", ContainerFormat.Mkv), ("MP4", ContainerFormat.Mp4));
     private readonly ComboBox _rate = Combo(("Débit de la source × facteur (qualité ≥ source)", RateMode.MatchSource), ("Qualité constante (CRF / CQ)", RateMode.Crf));
-    private readonly TextBox _factor = Box("1.05", 60);
+    private readonly TextBox _factor = Box("1.10", 60);
     private readonly TextBox _crf = Box("16", 60);
     private readonly CheckBox _tenBit = new() { Content = "Encoder en 10 bits (moins de bandes de couleur, meilleur rendement)" };
     private readonly CheckBox _twoPass = new() { Content = "Deux passes (x265 CPU uniquement, plus lent, débit plus précis)" };
@@ -110,7 +110,7 @@ public partial class SettingsWindow : Window
         var xb = Body(ex);
         Row(xb, "Conteneur", _container, "Conteneur par défaut des exports : MKV (tous les codecs) ou MP4 (compatibilité).");
         Row(xb, "Contrôle du débit vidéo", _rate, "Débit de la source × facteur, ou qualité constante (CRF/CQ).");
-        Row(xb, "Facteur de débit (≥ 1,00)", _factor, "Débit cible = débit vidéo de la source × facteur. 1,05 garantit un débit au moins égal à la source.");
+        Row(xb, "Facteur de débit (≥ 1,00)", _factor, "Débit cible = débit vidéo de la source × facteur. 1,10 (défaut) garantit un débit au moins égal à celui de la source la plus riche, avec une marge.");
         Row(xb, "CRF / CQ (si qualité constante)", _crf, "Plus bas = meilleure qualité. 16–18 ≈ visuellement transparent.");
         xb.Children.Add(_tenBit);
         xb.Children.Add(_twoPass);
@@ -216,7 +216,7 @@ public partial class SettingsWindow : Window
 
         _s.Container = Value<ContainerFormat>(_container);
         _s.RateMode = Value<RateMode>(_rate);
-        _s.BitrateFactor = Math.Clamp(Dbl(_factor, 1.05), 1.0, 4.0);
+        _s.BitrateFactor = Math.Clamp(Dbl(_factor, 1.10), 1.0, 4.0);
         _s.Crf = Math.Clamp(Int(_crf, 16), 0, 51);
         _s.TenBit = _tenBit.IsChecked == true;
         _s.TwoPass = _twoPass.IsChecked == true;

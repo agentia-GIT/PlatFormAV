@@ -22,8 +22,8 @@ public sealed class ProxyEntry
 public sealed class PerfSettings
 {
     public bool ProxyEnabled { get; set; }
-    public string ProxyMode { get; set; } = "intra";
-    public int ProxyHeight { get; set; } = 540;
+    public string ProxyMode { get; set; } = "compact";
+    public int ProxyHeight { get; set; } = 360;
     /// <summary>Dossier des proxys. Vide tant que l'utilisateur ne l'a pas choisi.</summary>
     public string ProxyDir { get; set; } = "";
     public bool ProxyDirConfirmed { get; set; }
@@ -37,7 +37,7 @@ public sealed class PerfSettings
     public int MaxPreviewJobs { get; set; } = 2;
     /// <summary>Décodage matériel pour l'aperçu : « auto » ou « none ».</summary>
     public string PreviewHwDecode { get; set; } = "auto";
-    public int PreviewHeight { get; set; } = 540;
+    public int PreviewHeight { get; set; } = 360;
     /// <summary>Décodeur de l'aperçu des originaux : « auto » (FFMS2 s'il est installé) ou « ffmpeg ».</summary>
     public string PreviewDecoder { get; set; } = "auto";
     public int UndoDepth { get; set; } = 100;

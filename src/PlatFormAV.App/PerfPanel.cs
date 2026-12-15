@@ -43,7 +43,7 @@ public sealed class PerfPanel : ScrollViewer
         root.Children.Add(_autoStatus);
 
         // ── Proxys ──
-        var g1 = UiHelpers.Group(root, "Proxys d'aperçu (copies légères 540p — l'export utilise toujours les originaux)");
+        var g1 = UiHelpers.Group(root, "Proxys d'aperçu (copies très légères 360p — l'export utilise toujours les originaux)");
         var b1 = UiHelpers.Body(g1);
         var enable = new CheckBox { Content = "Utiliser les proxys pour l'aperçu", VerticalAlignment = VerticalAlignment.Center };
         UiHelpers.Row(b1, "Proxys", enable, "Quand un proxy existe, l'aperçu le lit à la place de la vidéo d'origine : déplacement de la tête de lecture instantané même sur du 4K ou du HEVC lourd. Les coupes, les images clés et l'export continuent d'utiliser les fichiers d'origine.");
@@ -51,13 +51,13 @@ public sealed class PerfPanel : ScrollViewer
         enable.Unchecked += (_, _) => { if (!_loading) { Perf.ProxyEnabled = false; Changed?.Invoke(); } };
         _refresh.Add(() => enable.IsChecked = Perf.ProxyEnabled);
 
-        var mode = UiHelpers.Combo(("Instantané — image par image (le plus fluide)", "intra"), ("Léger — GOP court (3 fois plus petit)", "light"));
-        UiHelpers.Row(b1, "Type de proxy", mode, "Instantané : chaque image est autonome, la tête de lecture saute sans délai (fichier plus gros). Léger : une image complète toutes les 12 images, nettement moins de disque, un peu moins réactif.");
+        var mode = UiHelpers.Combo(("Compact — juste visionnable (le plus petit)", "compact"), ("Léger — GOP court, plus net", "light"), ("Instantané — image par image (gros fichiers)", "intra"));
+        UiHelpers.Row(b1, "Type de proxy", mode, "Compact : qualité d'aperçu, quelques pour cent du poids de l'original. Instantané : chaque image est autonome, la tête de lecture saute sans délai (fichier plus gros). Léger : une image complète toutes les 12 images, nettement moins de disque, un peu moins réactif.");
         mode.SelectionChanged += (_, _) => { if (!_loading && mode.SelectedItem != null) { Perf.ProxyMode = UiHelpers.Value<string>(mode); Changed?.Invoke(); } };
         _refresh.Add(() => UiHelpers.Select(mode, Perf.ProxyMode));
 
-        var height = UiHelpers.Combo(("360p (très léger)", 360), ("540p (recommandé)", 540), ("720p (plus net)", 720));
-        UiHelpers.Row(b1, "Définition du proxy", height, "Hauteur des proxys. 540p suffit pour le montage ; 720p demande environ 1,8 fois plus de disque. Changer la définition ne supprime pas les proxys existants : recréez-les pour l'appliquer.");
+        var height = UiHelpers.Combo(("270p (minuscule)", 270), ("360p (recommandé)", 360), ("540p (plus net)", 540), ("720p", 720));
+        UiHelpers.Row(b1, "Définition du proxy", height, "Hauteur des proxys. 360p suffit pour voir l'image dans l'écran de contrôle ; chaque palier supérieur coûte environ 1,5 à 2 fois plus de disque. Changer la définition ne supprime pas les proxys existants : recréez-les pour l'appliquer.");
         height.SelectionChanged += (_, _) => { if (!_loading && height.SelectedItem != null) { Perf.ProxyHeight = UiHelpers.Value<int>(height); Changed?.Invoke(); } };
         _refresh.Add(() => UiHelpers.Select(height, Perf.ProxyHeight));
 
@@ -101,7 +101,7 @@ public sealed class PerfPanel : ScrollViewer
         UiHelpers.Row(b2, "Décodeur de l'aperçu (originaux)", dec, "FFMS2 garde la vidéo ouverte et un index sur disque : se déplacer dans un original est bien plus rapide qu'avec FFmpeg seul. Il s'installe depuis Paramètres → Outils complémentaires. Tant que l'index d'une vidéo n'est pas prêt, FFmpeg prend le relais.");
         dec.SelectionChanged += (_, _) => { if (!_loading && dec.SelectedItem != null) { Perf.PreviewDecoder = UiHelpers.Value<string>(dec); Changed?.Invoke(); } };
         _refresh.Add(() => UiHelpers.Select(dec, Perf.PreviewDecoder));
-        var ph = UiHelpers.Combo(("270p (le plus rapide)", 270), ("360p", 360), ("540p (recommandé)", 540), ("720p", 720));
+        var ph = UiHelpers.Combo(("270p (le plus rapide)", 270), ("360p (recommandé)", 360), ("540p", 540), ("720p", 720));
         UiHelpers.Row(b2, "Définition de l'aperçu", ph, "Hauteur des images extraites quand il n'y a pas de proxy. Plus petite = plus rapide. Le bouton « Original » sous l'aperçu affiche la pleine définition à la demande.");
         ph.SelectionChanged += (_, _) => { if (!_loading && ph.SelectedItem != null) { Perf.PreviewHeight = UiHelpers.Value<int>(ph); Changed?.Invoke(); } };
         _refresh.Add(() => UiHelpers.Select(ph, Perf.PreviewHeight));

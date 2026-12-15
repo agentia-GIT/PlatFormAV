@@ -25,7 +25,7 @@ public partial class ExportWindow : Window
     private readonly ComboBox _preset = Combo(("ultrafast", "ultrafast"), ("superfast", "superfast"), ("veryfast", "veryfast"), ("faster", "faster"), ("fast", "fast"),
         ("medium", "medium"), ("slow", "slow"), ("slower", "slower"), ("veryslow", "veryslow"));
     private readonly ComboBox _rate = Combo(("Débit de la source × facteur", RateMode.MatchSource), ("Qualité constante (CRF)", RateMode.Crf));
-    private readonly TextBox _factor = Box("1.05", 60);
+    private readonly TextBox _factor = Box("1.10", 60);
     private readonly TextBox _crf = Box("16", 60);
     private readonly CheckBox _tenBit = new() { Content = "10 bits" };
     private readonly CheckBox _twoPass = new() { Content = "Deux passes (x265 CPU)" };
@@ -222,7 +222,7 @@ public partial class ExportWindow : Window
         o.Encoder = Value<VideoEncoder>(_encoder);
         o.X265Preset = Value<string>(_preset);
         o.RateMode = Value<RateMode>(_rate);
-        o.BitrateFactor = Math.Clamp(Dbl(_factor, 1.05), 1.0, 4.0);
+        o.BitrateFactor = Math.Clamp(Dbl(_factor, 1.10), 1.0, 4.0);
         o.Crf = Math.Clamp(Int(_crf, 16), 0, 51);
         if (_achan.SelectedItem is AudioItem ai) o.AudioChannels = ai.Key == AudioConvert.L51 ? "5.1" : ai.Key == AudioConvert.L71 ? "7.1" : ai.Key;
         if (_asr.SelectedItem is AudioItem ri) o.AudioSampleRate = ri.Value;

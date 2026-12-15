@@ -158,10 +158,9 @@ public static class PerfAdvisor
         var slowOriginal = bench is { GrabMsOriginal: > 350 };
         var wantProxy = m.VideoSources > 0 && (m.Level >= 1 || m.MaxHeight > 1080 || slowOriginal);
         r.WantProxies = wantProxy;
-        Set("Proxys 540p", cur.ProxyEnabled, wantProxy || cur.ProxyEnabled, () => s.ProxyEnabled = wantProxy || cur.ProxyEnabled);
-        s.ProxyHeight = 540;
-        Set("Mode du proxy", cur.ProxyMode, m.Level >= 2 && !(bench is { WriteMbPerSec: > 0 and < 80 }) ? "intra" : (m.Level >= 2 ? "light" : cur.ProxyMode),
-            () => s.ProxyMode = m.Level >= 2 && !(bench is { WriteMbPerSec: > 0 and < 80 }) ? "intra" : (m.Level >= 2 ? "light" : cur.ProxyMode));
+        Set("Proxys 360p", cur.ProxyEnabled, wantProxy || cur.ProxyEnabled, () => s.ProxyEnabled = wantProxy || cur.ProxyEnabled);
+        s.ProxyHeight = 360;
+        Set("Mode du proxy", cur.ProxyMode, "compact", () => s.ProxyMode = "compact");
         Set("Création automatique des proxys", cur.ProxyAuto, m.Level >= 2, () => s.ProxyAuto = m.Level >= 2);
 
         // Mémoire : cache d'images ≈ 3 à 8 % de la RAM, borné.
@@ -179,7 +178,7 @@ public static class PerfAdvisor
         Set("Décodage matériel de l'aperçu", cur.PreviewHwDecode, hwMode, () => s.PreviewHwDecode = hwMode);
 
         // Définition de l'aperçu : on la baisse si l'original est lent et qu'il n'y a pas de proxy.
-        var prevH = m.Level >= 2 ? 360 : (m.Level == 1 ? 540 : 540);
+        var prevH = m.Level >= 2 ? 360 : 540;
         if (slowOriginal && !wantProxy) prevH = 360;
         Set("Définition de l'aperçu", cur.PreviewHeight, prevH, () => s.PreviewHeight = prevH);
 
@@ -194,7 +193,7 @@ public static class PerfAdvisor
         Set("Cœurs laissés à l'application", cur.ReserveCores, reserve, () => s.ReserveCores = reserve);
 
         // Plafond disque : taille estimée des proxys (~ 2 % d'un 4K, 8 % d'un 1080p en intra), avec marge.
-        var estGb = (int)Math.Ceiling(Math.Max(5, m.SourceHours * (s.ProxyMode == "intra" ? 4.0 : 1.2) * 1.5));
+        var estGb = (int)Math.Ceiling(Math.Max(5, m.SourceHours * (s.ProxyMode == "intra" ? 4.0 : s.ProxyMode == "light" ? 1.2 : 0.4) * 1.5));
         Set("Plafond disque (Go)", cur.CacheMaxGb, estGb, () => s.CacheMaxGb = estGb);
 
         if (!string.IsNullOrWhiteSpace(proxyDir) && string.IsNullOrWhiteSpace(cur.ProxyDir))

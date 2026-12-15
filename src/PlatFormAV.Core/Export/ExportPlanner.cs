@@ -14,16 +14,16 @@ public sealed class ExportOptions
     public string OutputPath { get; set; } = "";
     public ExportMode Mode { get; set; } = ExportMode.Lossless;
     public ContainerFormat Container { get; set; } = ContainerFormat.Mkv;
-    public VideoEncoder Encoder { get; set; } = VideoEncoder.Auto;
+    public VideoEncoder Encoder { get; set; } = VideoEncoder.X265Cpu;
     public RateMode RateMode { get; set; } = RateMode.MatchSource;
-    public double BitrateFactor { get; set; } = 1.05;
-    public int Crf { get; set; } = 16;
+    public double BitrateFactor { get; set; } = 1.10;
+    public int Crf { get; set; } = 14;
     /// <summary>Dimensions de sortie imposées (0 = la plus grande vidéo de la timeline). Homothétie conservée, bandes noires si besoin.</summary>
     public int OutWidth { get; set; }
     public int OutHeight { get; set; }
-    public string X265Preset { get; set; } = "medium";
+    public string X265Preset { get; set; } = "slow";
     public bool TenBit { get; set; } = true;
-    public bool TwoPass { get; set; }
+    public bool TwoPass { get; set; } = true;
     public bool AudioCopyWhenPossible { get; set; } = true;
     public string AudioCodec { get; set; } = "auto";
     /// <summary>Disposition audio de sortie : auto (plus grand nombre de canaux de la piste), mono, stereo, 5.1, 7.1.</summary>
@@ -640,7 +640,8 @@ public static class ExportPlanner
         var rateMode = o.RateMode;
         if (videoLabel != null && rateMode == RateMode.MatchSource)
         {
-            var srcBr = vClips.Select(c => project.Source(c.SourceId)!.Stream(c.StreamIndex)?.BitRate ?? 0).DefaultIfEmpty(0).Max();
+            var srcBr = vClips.Select(c => VideoBitrate(project.Source(c.SourceId)!, project.Source(c.SourceId)!.Stream(c.StreamIndex))).DefaultIfEmpty(0).Max();
+            plan.Notes.Add($"Débit de référence : {srcBr / 1000.0:0} kb/s (la source la plus riche de la timeline) × {Math.Max(1.0, o.BitrateFactor):0.##}.");
             if (srcBr > 0)
             {
                 targetKbps = Math.Max(300, srcBr / 1000.0 * Math.Max(1.0, o.BitrateFactor));
@@ -693,7 +694,12 @@ public static class ExportPlanner
             FilterOpt(graphText, p1);
             p1.Args.AddRange(new[] { "-map", $"[{videoLabel}]" });
             p1.Args.AddRange(VideoArgs(1));
-            p1.Args.AddRange(new[] { "-an", "-f", "null", "-" });
+            // Les sorties audio filtrées du graphe doivent être consommées (sinon FFmpeg refuse le graphe) : on les envoie au vide.
+            var filteredAudio = false;
+            for (var i = 0; i + 1 < audioMaps.Count; i += 2)
+                if (audioMaps[i + 1].StartsWith('[')) { p1.Args.AddRange(new[] { "-map", audioMaps[i + 1] }); filteredAudio = true; }
+            if (filteredAudio) p1.Args.AddRange(new[] { "-c:a", "pcm_s16le" }); else p1.Args.Add("-an");
+            p1.Args.AddRange(new[] { "-f", "null", "-" });
             plan.Steps.Add(p1);
         }
         else if (videoLabel != null && o.TwoPass)
@@ -730,6 +736,17 @@ public static class ExportPlanner
 
         var kbpsTxt = targetKbps.HasValue ? $"{targetKbps:0} kb/s" : $"CRF {o.Crf}";
         plan.Summary = $"Encodage {(videoLabel != null ? $"{enc} · {W}x{H} · {(tenBit ? "10" : "8")} bits · {kbpsTxt}" : "audio")} · {Fmt.Timecode(total)}";
+    }
+
+    /// <summary>Débit vidéo d'un flux ; s'il n'est pas déclaré (MKV, TS…), estimé à partir du débit du conteneur moins l'audio.</summary>
+    public static long VideoBitrate(MediaSource src, StreamInfo? v)
+    {
+        if (v == null) return 0;
+        if (v.BitRate > 0) return v.BitRate;
+        if (src.FormatBitRate <= 0) return 0;
+        var audio = src.Streams.Where(x => x.Kind == TrackKind.Audio).Sum(x => x.BitRate);
+        var est = src.FormatBitRate - audio;
+        return est > src.FormatBitRate / 4 ? est : (long)(src.FormatBitRate * 0.9);
     }
 
     private static VideoEncoder ResolveEncoder(ExportOptions o, HardwareProfile? hw, ExportPlan plan)
@@ -783,7 +800,7 @@ public static class ExportPlanner
                 a.AddRange(new[] { "-c:v", "libx265", "-preset", o.X265Preset, "-pix_fmt", tenBit ? "yuv420p10le" : "yuv420p" });
                 if (rate == RateMode.MatchSource && kbps.HasValue) a.AddRange(new[] { "-b:v", k });
                 else a.AddRange(new[] { "-crf", crf });
-                var xp = new List<string> { "log-level=error" };
+                var xp = new List<string> { "log-level=error", "aq-mode=3" };
                 if (o.RcLookahead > 0) xp.Add($"rc-lookahead={o.RcLookahead}");
                 if (pass == 1) { xp.Add("pass=1"); xp.Add($"stats={passLog}"); }
                 if (pass == 2) { xp.Add("pass=2"); xp.Add($"stats={passLog}"); }
