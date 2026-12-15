@@ -171,7 +171,7 @@ public sealed class TimelineControl : FrameworkElement
         var ft = new FormattedText(s, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, Face, size, b,
             VisualTreeHelper.GetDpi(this).PixelsPerDip)
         { MaxLineCount = 1, Trimming = TextTrimming.CharacterEllipsis };
-        if (!double.IsInfinity(maxW)) ft.MaxTextWidth = Math.Max(1, maxW);
+        if (!double.IsInfinity(maxW) && !double.IsNaN(maxW)) ft.MaxTextWidth = Math.Clamp(maxW, 1, 1_000_000); // WPF refuse > ~3,5 M px (clips très larges en zoom fort)
         return ft;
     }
 
