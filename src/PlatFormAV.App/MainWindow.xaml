@@ -64,6 +64,42 @@
                             </ContextMenu>
                         </Button.ContextMenu>
                     </Button>
+                    <ScrollViewer VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Auto" Margin="10,0,0,0" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <StackPanel.Resources>
+                                <Style TargetType="Button" BasedOn="{StaticResource GhostBtn}">
+                                    <Setter Property="FontSize" Value="12"/>
+                                    <Setter Property="Padding" Value="9,5"/>
+                                    <Setter Property="Margin" Value="1,0"/>
+                                </Style>
+                                <Style TargetType="Border" x:Key="StripSep">
+                                    <Setter Property="Width" Value="1"/>
+                                    <Setter Property="Margin" Value="7,6"/>
+                                    <Setter Property="Background" Value="#2A3040"/>
+                                </Style>
+                            </StackPanel.Resources>
+                            <Button Content="Importer" ToolTip="Importer des médias (Ctrl+I)" Click="OnImport"/>
+                            <Button Content="Ouvrir" ToolTip="Ouvrir un projet (Ctrl+O)" Click="OnOpenProject"/>
+                            <Button Content="Enregistrer" ToolTip="Enregistrer le projet (Ctrl+S)" Click="OnSaveProject"/>
+                            <Border Style="{StaticResource StripSep}"/>
+                            <Button x:Name="StripUndo" Content="↶ Annuler" ToolTip="Annuler (Ctrl+Z)" Click="OnUndo"/>
+                            <Button x:Name="StripRedo" Content="↷ Rétablir" ToolTip="Rétablir (Ctrl+Y)" Click="OnRedo"/>
+                            <Border Style="{StaticResource StripSep}"/>
+                            <Button Content="Couper" ToolTip="Couper à la tête de lecture (S)" Click="OnSplit"/>
+                            <Button Content="Supprimer" ToolTip="Supprimer (Suppr)" Click="OnDelete"/>
+                            <Button Content="Suppr. + combler" ToolTip="Supprimer et combler le trou (Maj+Suppr)" Click="OnRippleDelete"/>
+                            <Button Content="Lier / délier" ToolTip="Lier ou délier les clips sélectionnés" Click="OnToggleLink"/>
+                            <Button Content="Gain" ToolTip="Gain audio…" Click="OnGain"/>
+                            <Border Style="{StaticResource StripSep}"/>
+                            <Button Content="+ Vidéo" ToolTip="Ajouter une piste vidéo" Click="OnAddVideoTrack"/>
+                            <Button Content="+ Audio" ToolTip="Ajouter une piste audio" Click="OnAddAudioTrack"/>
+                            <Button Content="+ Sous-titres" ToolTip="Ajouter une piste de sous-titres" Click="OnAddSubTrack"/>
+                            <Border Style="{StaticResource StripSep}"/>
+                            <Button Content="Réglages" ToolTip="Cadence et zone de travail…" Click="OnProjectSettings"/>
+                            <Button Content="Performance" ToolTip="Proxys, mémoire, cache…" Click="OnPerfSettings"/>
+                            <Button Content="⚡ Optimiser" ToolTip="Optimisation automatique du projet…" Click="OnAutoOptimize"/>
+                        </StackPanel>
+                    </ScrollViewer>
                 </StackPanel>
             </DockPanel>
         </Border>
