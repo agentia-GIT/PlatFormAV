@@ -3,7 +3,7 @@
 ## Versions
 - **FFmpeg 9.1 « Gauss »** publiée le **2026-11-20** (branche créée le 2026-10-24). 9.0 : été 2026 (environ trois mois avant la 9.1) ; 8.0 : 2025-08-22.
 - Build de référence de l'application : **BtbN/FFmpeg-Builds** (GPL complet). Le build `n9.1-63` testé contient : libx265, libsoxr, libzimg, libplacebo, libvmaf, libopus.
-- Version 6.1.1 (Ubuntu) utilisée en parallèle dans l'intégration continue : les tests passent avec les deux.
+- Versions 6.1.1 (Ubuntu local) et 8.0.1 (distribution de la CI) utilisées en parallèle : les tests passent avec elles et avec la 9.1.
 
 ## Nouveautés 9.1 examinées
 | Nouveauté | Décision |
