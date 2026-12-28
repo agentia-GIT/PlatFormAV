@@ -13,6 +13,7 @@ public static class MediaProbe
         if (r.ExitCode != 0)
             throw new InvalidOperationException($"ffprobe a échoué pour « {path} » : {r.StdErr.Trim()}");
         var src = ParseJson(r.StdOut, path);
+        await ReadHdrFramesAsync(ff, src, ct).ConfigureAwait(false);
         // Un fichier de sous-titres texte (.srt…) n'annonce pas de durée : on la déduit du dernier paquet.
         if (src.Duration <= 0 && src.Streams.Count > 0 && src.Streams.All(s => s.Kind == TrackKind.Subtitle))
         {
@@ -31,6 +32,89 @@ public static class MediaProbe
             if (end > 0) src.Duration = end;
         }
         return src;
+    }
+
+    /// <summary>
+    /// Complète les flux déjà sondés par d'anciennes versions (champs de qualité absents) : ordre des trames et métadonnées HDR.
+    /// Sans effet si le flux a déjà été sondé. Retourne vrai si quelque chose a changé.
+    /// </summary>
+    public static async Task<bool> EnrichAsync(FfTools ff, MediaSource src, CancellationToken ct = default)
+    {
+        if (!src.Streams.Any(s => s.Kind == TrackKind.Video && s.FieldOrder.Length == 0)) return false;
+        if (!File.Exists(src.Path)) return false;
+        var fresh = await ProbeAsync(ff, src.Path, ct).ConfigureAwait(false);
+        var changed = false;
+        foreach (var v in src.Streams.Where(s => s.Kind == TrackKind.Video && s.FieldOrder.Length == 0))
+        {
+            var f = fresh.Streams.FirstOrDefault(x => x.Index == v.Index && x.Kind == TrackKind.Video);
+            if (f == null) continue;
+            v.FieldOrder = f.FieldOrder.Length > 0 ? f.FieldOrder : "unknown";
+            v.MasteringDisplay = f.MasteringDisplay;
+            v.MaxCll = f.MaxCll;
+            changed = true;
+        }
+        return changed;
+    }
+
+    /// <summary>Les métadonnées HDR10 (mastering display, MaxCLL) sont portées par la première image : lecture d'une seule image.</summary>
+    private static async Task ReadHdrFramesAsync(FfTools ff, MediaSource src, CancellationToken ct)
+    {
+        foreach (var v in src.Streams.Where(s => s.Kind == TrackKind.Video && s.ColorTransfer == "smpte2084" && s.MasteringDisplay.Length == 0))
+        {
+            try
+            {
+                var r = await ProcessRunner.RunAsync(ff.FfprobePath, new[]
+                {
+                    "-v", "error", "-select_streams", v.Index.ToString(CultureInfo.InvariantCulture), "-read_intervals", "%+#1",
+                    "-show_frames", "-show_entries", "frame=side_data_list", "-print_format", "json", src.Path,
+                }, ct).ConfigureAwait(false);
+                if (r.ExitCode != 0) continue;
+                using var doc = JsonDocument.Parse(r.StdOut);
+                if (doc.RootElement.TryGetProperty("frames", out var frames) && frames.GetArrayLength() > 0
+                    && frames[0].TryGetProperty("side_data_list", out var list))
+                    ApplyHdrSideData(list, v);
+            }
+            catch (JsonException) { /* sonde HDR facultative */ }
+        }
+    }
+
+    /// <summary>Extrait « Mastering display metadata » et « Content light level metadata » d'une side_data_list ffprobe.</summary>
+    public static void ApplyHdrSideData(JsonElement list, StreamInfo si)
+    {
+        if (list.ValueKind != JsonValueKind.Array) return;
+        foreach (var d in list.EnumerateArray())
+        {
+            var type = Str(d, "side_data_type");
+            if (type.StartsWith("Mastering display", StringComparison.OrdinalIgnoreCase))
+            {
+                double Chroma(string n) => Frac(d, n) * 50000.0;
+                double Lum(string n) => Frac(d, n) * 10000.0;
+                string I(double v) => ((long)Math.Round(v)).ToString(CultureInfo.InvariantCulture);
+                var ok = d.TryGetProperty("max_luminance", out _) && d.TryGetProperty("red_x", out _);
+                if (ok)
+                    si.MasteringDisplay = $"G({I(Chroma("green_x"))},{I(Chroma("green_y"))})B({I(Chroma("blue_x"))},{I(Chroma("blue_y"))})"
+                        + $"R({I(Chroma("red_x"))},{I(Chroma("red_y"))})WP({I(Chroma("white_point_x"))},{I(Chroma("white_point_y"))})"
+                        + $"L({I(Lum("max_luminance"))},{I(Lum("min_luminance"))})";
+            }
+            else if (type.StartsWith("Content light level", StringComparison.OrdinalIgnoreCase))
+            {
+                var cll = Int(d, "max_content");
+                var fall = Int(d, "max_average");
+                if (cll > 0 || fall > 0) si.MaxCll = $"{cll.ToString(CultureInfo.InvariantCulture)},{fall.ToString(CultureInfo.InvariantCulture)}";
+            }
+        }
+    }
+
+    private static double Frac(JsonElement e, string name)
+    {
+        if (!e.TryGetProperty(name, out var v)) return 0;
+        if (v.ValueKind == JsonValueKind.Number) return v.GetDouble();
+        var t = v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+        var parts = t.Split('/');
+        if (parts.Length == 2
+            && double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var n)
+            && double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d != 0) return n / d;
+        return double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out var x) ? x : 0;
     }
 
     public static MediaSource ParseJson(string json, string path)
@@ -95,6 +179,9 @@ public static class MediaProbe
                     si.ColorTransfer = Str(s, "color_transfer");
                     si.ColorPrimaries = Str(s, "color_primaries");
                     si.ColorRange = Str(s, "color_range");
+                    si.FieldOrder = Str(s, "field_order");
+                    if (si.FieldOrder.Length == 0) si.FieldOrder = "unknown";   // sondé, ordre non signalé
+                    if (s.TryGetProperty("side_data_list", out var sdl)) ApplyHdrSideData(sdl, si);
                     var raw = Int(s, "bits_per_raw_sample");
                     si.BitDepth = raw > 0 ? raw : DepthFromPixFmt(si.PixFmt);
                 }

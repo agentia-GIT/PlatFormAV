@@ -43,7 +43,7 @@ public static class AudioConvert
     /// Ajoute au graphe la chaîne [<paramref name="inLabel"/>] → [<paramref name="outLabel"/>] ; <paramref name="tail"/> est un filtre final optionnel (gain).
     /// </summary>
     public static void AddChain(List<string> g, string inLabel, string outLabel, string id, int inCh, string inLayout,
-        string target, int srcRate, int outRate, bool voice, string tail = "", double speed = 1.0)
+        string target, int srcRate, int outRate, bool voice, string tail = "", double speed = 1.0, bool soxr = false)
     {
         var tCh = Channels(target);
         var pre = $"{id}p";
@@ -69,7 +69,11 @@ public static class AudioConvert
         else
             g.Add($"{head},aformat=channel_layouts={target}[{pre}]");   // matrice par défaut de swresample
 
-        var rs = srcRate != outRate ? $"aresample={outRate}:filter_size=64:cutoff=0.97:phase_shift=15," : "";
+        // libsoxr (précision 28 bits) rejette l'aliasing ~7 dB mieux que le filtre swr réglé à la main (mesure : 23 kHz → 44,1 kHz,
+        // −79,5 dB contre −72 dB) ; sans libsoxr dans le build, repli sur swr avec filtre long.
+        var rs = srcRate == outRate ? ""
+            : soxr ? $"aresample={outRate}:resampler=soxr:precision=28,"
+            : $"aresample={outRate}:filter_size=64:cutoff=0.97:phase_shift=15,";
         g.Add($"[{pre}]{rs}aformat=sample_fmts=fltp:sample_rates={outRate}:channel_layouts={target}{tail}[{outLabel}]");
     }
 

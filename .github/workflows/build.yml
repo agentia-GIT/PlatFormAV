@@ -32,8 +32,21 @@ jobs:
             echo "tentative $i échouée, nouvel essai"; sleep 10
           done
           ffmpeg -version | head -1
-      - name: Lancer les tests
+      - name: Lancer les tests (FFmpeg de la distribution)
         run: dotnet run --project tests/PlatFormAV.Tests -c Release
+      - name: Lancer les tests (FFmpeg n9.1 BtbN, comme chez l'utilisateur)
+        timeout-minutes: 8
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/ff"
+          base=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest
+          name=ffmpeg-n9.1-latest-linux64-gpl-9.1.tar.xz
+          if ! curl -fsSL --retry 3 -o "$RUNNER_TEMP/ff/$name" "$base/$name" || ! curl -fsSL --retry 3 -o "$RUNNER_TEMP/ff/checksums.sha256" "$base/checksums.sha256"; then
+            echo "::warning::build FFmpeg n9.1 indisponible, essai ignoré"; exit 0
+          fi
+          (cd "$RUNNER_TEMP/ff" && grep " $name\$" checksums.sha256 | sha256sum -c -)
+          tar -xf "$RUNNER_TEMP/ff/$name" -C "$RUNNER_TEMP/ff" --strip-components=1
+          PATH="$RUNNER_TEMP/ff/bin:$PATH" dotnet run --project tests/PlatFormAV.Tests -c Release --no-build
 
   windows:
     name: Application Windows (exe unique)

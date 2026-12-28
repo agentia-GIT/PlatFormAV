@@ -25,6 +25,12 @@ public sealed class StreamInfo
     public string ColorTransfer { get; set; } = "";
     public string ColorPrimaries { get; set; } = "";
     public string ColorRange { get; set; } = "";
+    /// <summary>Ordre des trames signalé par ffprobe (progressive, tt, bb, tb, bt ; vide = non sondé).</summary>
+    public string FieldOrder { get; set; } = "";
+    /// <summary>Métadonnées HDR10 statiques au format x265 : G(x,y)B(x,y)R(x,y)WP(x,y)L(max,min) ; vide si absentes.</summary>
+    public string MasteringDisplay { get; set; } = "";
+    /// <summary>MaxCLL,MaxFALL au format x265 (« 1000,400 ») ; vide si absents.</summary>
+    public string MaxCll { get; set; } = "";
     public int Channels { get; set; }
     public string ChannelLayout { get; set; } = "";
     public int SampleRate { get; set; }
@@ -37,6 +43,10 @@ public sealed class StreamInfo
     /// <summary>Sous-titres image (PGS, VobSub, DVB) : non convertibles en texte.</summary>
     [JsonIgnore]
     public bool IsBitmapSubtitle => Kind == TrackKind.Subtitle && Codec is "hdmv_pgs_subtitle" or "dvd_subtitle" or "dvb_subtitle" or "xsub";
+
+    /// <summary>Vidéo entrelacée (trames séparées) : demande un désentrelacement avant un encodage progressif.</summary>
+    [JsonIgnore]
+    public bool IsInterlaced => Kind == TrackKind.Video && FieldOrder is "tt" or "bb" or "tb" or "bt";
 
     [JsonIgnore]
     public bool IsHdr => ColorTransfer is "smpte2084" or "arib-std-b67";

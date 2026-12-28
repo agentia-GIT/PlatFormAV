@@ -83,7 +83,7 @@
                         <ListBox.ContextMenu>
                             <ContextMenu>
                                 <MenuItem Header="Ajouter à la timeline" Click="OnBinAdd"/>
-                                <MenuItem Header="Créer le proxy 540p" Click="OnBinProxyCreate"/>
+                                <MenuItem Header="Créer le proxy" Click="OnBinProxyCreate"/>
                                 <MenuItem Header="Supprimer le proxy" Click="OnBinProxyDelete"/>
                                 <MenuItem Header="Sous-titres image → texte (OCR)…" Click="OnBinOcr" ToolTip="Lit les sous-titres image (PGS, VobSub, DVB) avec Tesseract et crée un fichier SRT ajouté au chutier."/>
                                 <Separator/>

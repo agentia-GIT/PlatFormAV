@@ -13,6 +13,8 @@ public sealed class FfTools
     public string? FfplayPath { get; init; }
     public string Version { get; private set; } = "";
     public int MajorVersion { get; private set; }
+    /// <summary>Le build contient libsoxr (rééchantillonnage audio de haute qualité).</summary>
+    public bool HasSoxr { get; private set; }
 
     public static string ExeName(string name) => OperatingSystem.IsWindows() ? name + ".exe" : name;
 
@@ -57,8 +59,10 @@ public sealed class FfTools
                 CreateNoWindow = true,
             };
             using var p = Process.Start(psi)!;
-            var first = p.StandardOutput.ReadLine() ?? "";
+            var all = p.StandardOutput.ReadToEnd();
             p.WaitForExit(5000);
+            var first = all.Split('\n', 2)[0];
+            HasSoxr = all.Contains("--enable-libsoxr", StringComparison.Ordinal);
             var m = Regex.Match(first, @"version\s+(\S+)");
             if (m.Success)
             {

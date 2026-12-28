@@ -310,6 +310,78 @@ internal static class Program
                 Check(Math.Abs(res.Duration - 6) < 0.5, $"durée ≈ 6 s (obtenu {res.Duration:0.00})");
                 Check(res.Streams.Any(s => s.Kind == TrackKind.Audio), "audio présent");
             });
+
+            await Run("Qualité : désentrelacement bwdif d'une source entrelacée", async () =>
+            {
+                var il = Path.Combine(work, "il.mkv");
+                var g = await ProcessRunner.RunAsync(ff!.FfmpegPath, new[]
+                {
+                    "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=720x576:r=50:d=4,format=yuv420p", "-vf", "interlace=scan=tff", "-r", "25",
+                    "-c:v", "mpeg2video", "-b:v", "6M", "-flags", "+ilme+ildct", "-an", il,
+                });
+                Check(g.ExitCode == 0, "génération de la source entrelacée");
+                var (proj, kf) = await Load(il);
+                Check(proj.Sources[0].FirstVideo!.IsInterlaced, $"source détectée entrelacée (field_order={proj.Sources[0].FirstVideo!.FieldOrder})");
+                var o = Opts(ExportMode.EncodeX265, "il_out.mkv");
+                o.X265Preset = "ultrafast";
+                var plan = ExportPlanner.Build(proj, o, kf, null, ff);
+                var joined = string.Join(' ', plan.Steps.Last().Args) + string.Join(' ', plan.Steps.SelectMany(x => x.Args));
+                Check(joined.Contains("bwdif=mode=send_frame") && plan.Notes.Any(n => n.Contains("bwdif")), "bwdif dans la commande + note");
+                await RunPlan(plan);
+                var idet = await ProcessRunner.RunAsync(ff.FfmpegPath, new[] { "-hide_banner", "-nostats", "-i", o.OutputPath, "-vf", "idet", "-an", "-f", "null", "-" });
+                var m = System.Text.RegularExpressions.Regex.Matches(idet.StdErr, @"Multi frame detection: TFF:\s+(\d+) BFF:\s+(\d+) Progressive:\s+(\d+)");
+                var last = m[^1];
+                var interl = int.Parse(last.Groups[1].Value) + int.Parse(last.Groups[2].Value);
+                var prog = int.Parse(last.Groups[3].Value);
+                Check(prog >= 90 && interl <= 5, $"sortie progressive (progressif {prog}, entrelacé {interl})");
+                // Projet enregistré avant la 1.5.0 : champs de qualité vides → relus par EnrichAsync.
+                var old = proj.Sources[0].FirstVideo!; old.FieldOrder = "";
+                Check(await MediaProbe.EnrichAsync(ff, proj.Sources[0]) && old.IsInterlaced, "EnrichAsync complète un ancien projet");
+                Check(!await MediaProbe.EnrichAsync(ff, proj.Sources[0]), "EnrichAsync idempotent");
+            });
+
+            await Run("Qualité : métadonnées HDR10 conservées (x265)", async () =>
+            {
+                var hdr = Path.Combine(work, "hdr.mkv");
+                var g = await ProcessRunner.RunAsync(ff!.FfmpegPath, new[]
+                {
+                    "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=3,format=yuv420p10le", "-c:v", "libx265", "-preset", "ultrafast",
+                    "-x265-params", "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:repeat-headers=1:log-level=error",
+                    "-an", hdr,
+                });
+                Check(g.ExitCode == 0, "génération de la source HDR10");
+                var (proj, kf) = await Load(hdr);
+                var v = proj.Sources[0].FirstVideo!;
+                Check(v.IsHdr && v.MasteringDisplay == "G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)", $"mastering display lu ({v.MasteringDisplay})");
+                Check(v.MaxCll == "1000,400", $"MaxCLL/MaxFALL lus ({v.MaxCll})");
+                var o = Opts(ExportMode.EncodeX265, "hdr_out.mkv");
+                o.X265Preset = "ultrafast";
+                var plan = ExportPlanner.Build(proj, o, kf, null, ff);
+                var joined = string.Join(' ', plan.Steps.SelectMany(x => x.Args));
+                Check(joined.Contains("master-display=G(13250,34500)") && joined.Contains("max-cll=1000,400") && joined.Contains("hdr10-opt=1"), "paramètres HDR10 dans x265");
+                Check(!plan.Warnings.Any(w => w.Contains("HDR")), "plus d'avertissement HDR avec x265");
+                await RunPlan(plan);
+                var res = await MediaProbe.ProbeAsync(ff, o.OutputPath);
+                var ov = res.FirstVideo!;
+                Check(ov.MasteringDisplay == v.MasteringDisplay && ov.MaxCll == v.MaxCll, $"métadonnées identiques en sortie ({ov.MasteringDisplay} / {ov.MaxCll})");
+                Check(ov.ColorTransfer == "smpte2084" && ov.ColorPrimaries == "bt2020", "PQ + BT.2020 conservés");
+                var fr = await ProcessRunner.RunAsync(ff.FfprobePath, new[] { "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1", "-show_frames", "-show_entries", "frame=side_data_list", "-of", "json", o.OutputPath });
+                Check(System.Text.RegularExpressions.Regex.Matches(fr.StdOut, "Mastering display metadata").Count == 1, "une seule métadonnée mastering display (pas de doublon)");
+            });
+
+            await Run("Qualité : rééchantillonnage audio soxr", async () =>
+            {
+                var (proj, kf) = await Load(a);
+                var o = Opts(ExportMode.EncodeX265, "sr_out.mkv");
+                o.X265Preset = "ultrafast";
+                o.AudioSampleRate = 44100;
+                var plan = ExportPlanner.Build(proj, o, kf, null, ff);
+                var joined = string.Join(' ', plan.Steps.SelectMany(x => x.Args));
+                Check(ff!.HasSoxr ? joined.Contains("resampler=soxr:precision=28") : joined.Contains("filter_size=64"), $"rééchantillonneur choisi selon le build (soxr={ff.HasSoxr})");
+                await RunPlan(plan);
+                var res = await MediaProbe.ProbeAsync(ff, o.OutputPath);
+                Check(res.Streams.First(s => s.Kind == TrackKind.Audio).SampleRate == 44100, "audio 44,1 kHz en sortie");
+            });
             await Run("Export x265 : audio copié sans recompression quand la piste n'est pas modifiée", async () =>
             {
                 var (proj, kf) = await Load(a);

@@ -444,20 +444,36 @@ public static class ExportPlanner
                 return (w, h, x, y);
             }
 
+            // Source entrelacée → bwdif (désentrelacement de qualité, n'agit que sur les images signalées entrelacées).
+            // send_frame si la cadence de sortie est celle de la source (1 image par image), send_field sinon (1 image par trame,
+            // la cadence est ensuite ramenée par fps) : le mouvement des trames n'est pas perdu avant le changement de cadence.
+            var outFps = project.Fps > 0 ? project.Fps : refVideo.Fps;
+            var deinterlaced = new HashSet<string>();
+            string Deinterlace(StreamInfo? st, Clip c)
+            {
+                if (st == null || !st.IsInterlaced) return "";
+                var same = st.Fps > 0 && Math.Abs(st.Fps - outFps) < 0.01;
+                if (deinterlaced.Add(c.SourceId + ":" + c.StreamIndex))
+                    plan.Notes.Add($"« {c.Name} » est entrelacé ({st.FieldOrder}) : désentrelacé par bwdif ({(same ? "1 image par image" : "1 image par trame")}) avant l'encodage.");
+                return $"bwdif=mode={(same ? "send_frame" : "send_field")}:parity=auto:deint=interlaced,";
+            }
+
             // Clip à pleine image (placement par défaut) ou clip redimensionné/déplacé (image réduite + position).
             string ClipChain(Clip c, int inIdx, string outLabel, double? shiftTo, bool overlayOnly = false)
             {
                 var sb = new StringBuilder();
+                var cst = project.Source(c.SourceId)!.Stream(c.StreamIndex);
+                var deint = Deinterlace(cst, c);
                 var pts = c.HasSpeed ? $"setpts=(PTS-STARTPTS)/{c.Speed.ToString("0.######", CultureInfo.InvariantCulture)}" : "setpts=PTS-STARTPTS";
                 if (c.HasTransform)
                 {
                     var (w, h, _, _) = Place(c);
-                    sb.Append($"[{inIdx}:{c.StreamIndex}]{pts},fps={fpsText},")
+                    sb.Append($"[{inIdx}:{c.StreamIndex}]{deint}{pts},fps={fpsText},")
                       .Append($"scale={w}:{h}:flags={ScaleFlags},setsar=1,format={pixFilter}");
                 }
                 else
                 {
-                    sb.Append($"[{inIdx}:{c.StreamIndex}]{pts},fps={fpsText},")
+                    sb.Append($"[{inIdx}:{c.StreamIndex}]{deint}{pts},fps={fpsText},")
                       .Append($"scale={W}:{H}:force_original_aspect_ratio=decrease:flags={ScaleFlags},")
                       .Append($"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,format={pixFilter}");
                 }
@@ -615,7 +631,7 @@ public static class ExportPlanner
                 var vol = Math.Abs(totalGain) > 0.001 ? $",volume={totalGain.ToString("0.###", CultureInfo.InvariantCulture)}dB" : "";
                 if (Math.Abs(EqOf(c)) > 0.001 || totalGain > 0.001) vol += ",alimiter=limit=0.94:level=disabled";
                 var cst = project.Source(c.SourceId)!.Stream(c.StreamIndex);
-                AudioConvert.AddChain(graph, $"{idx}:{c.StreamIndex}", cl, $"x{aOut}_{n}", ChOf(c), cst?.ChannelLayout ?? "", layout, SrOf(c), sr, o.DialogBoost, vol, c.Speed);
+                AudioConvert.AddChain(graph, $"{idx}:{c.StreamIndex}", cl, $"x{aOut}_{n}", ChOf(c), cst?.ChannelLayout ?? "", layout, SrOf(c), sr, o.DialogBoost, vol, c.Speed, ff?.HasSoxr == true);
                 labels.Add(cl);
                 cursor = c.End;
             }
@@ -668,7 +684,14 @@ public static class ExportPlanner
             plan.Warnings.Add($"L'encodeur {enc} ne gère pas le 10 bits sur cette machine : encodage en 8 bits.");
         }
         if (refVideo?.IsHdr == true)
-            plan.Warnings.Add("Source HDR : les couleurs (BT.2020/PQ) sont conservées, mais les métadonnées statiques (MaxCLL, mastering display) ne sont pas recopiées.");
+        {
+            if (enc == VideoEncoder.X265Cpu && refVideo.MasteringDisplay.Length > 0)
+                plan.Notes.Add($"Source HDR10 : couleurs BT.2020/PQ conservées, métadonnées recopiées (mastering display{(refVideo.MaxCll.Length > 0 ? $", MaxCLL/MaxFALL {refVideo.MaxCll}" : "")}).");
+            else if (enc == VideoEncoder.X265Cpu)
+                plan.Notes.Add("Source HDR : couleurs BT.2020 conservées ; la source ne déclare pas de métadonnées statiques (mastering display / MaxCLL).");
+            else
+                plan.Warnings.Add("Source HDR : les couleurs sont conservées, mais les métadonnées statiques (MaxCLL, mastering display) ne sont garanties qu'avec x265 (CPU).");
+        }
 
         string FilterOpt(string graphText, PlanStep step)
         {
@@ -801,6 +824,12 @@ public static class ExportPlanner
                 if (rate == RateMode.MatchSource && kbps.HasValue) a.AddRange(new[] { "-b:v", k });
                 else a.AddRange(new[] { "-crf", crf });
                 var xp = new List<string> { "log-level=error", "aq-mode=3" };
+                // HDR10 : métadonnées statiques écrites explicitement (elles ne survivent pas à tous les graphes de filtres :
+                // overlay, anciens FFmpeg) ; hdr10-opt adapte la quantification aux zones sombres/claires du signal PQ.
+                if (src?.MasteringDisplay.Length > 0) xp.Add($"master-display={src.MasteringDisplay}");
+                if (src?.MaxCll.Length > 0) xp.Add($"max-cll={src.MaxCll}");
+                if (src?.IsHdr == true) xp.Add("repeat-headers=1");
+                if (src is { IsHdr: true, ColorTransfer: "smpte2084" } && tenBit) xp.Add("hdr10-opt=1");
                 if (o.RcLookahead > 0) xp.Add($"rc-lookahead={o.RcLookahead}");
                 if (pass == 1) { xp.Add("pass=1"); xp.Add($"stats={passLog}"); }
                 if (pass == 2) { xp.Add("pass=2"); xp.Add($"stats={passLog}"); }

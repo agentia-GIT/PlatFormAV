@@ -243,6 +243,15 @@ public partial class ExportWindow : Window
         var project = AppState.Project;
         var tools = AppState.Tools!;
         var cache = new Dictionary<string, KeyframeIndex?>();
+        if (o.Mode == ExportMode.EncodeX265)
+        {
+            // Projets enregistrés avant la 1.5.0 : ordre des trames (désentrelacement) et métadonnées HDR à relire une fois.
+            foreach (var src in project.Sources)
+            {
+                try { if (await MediaProbe.EnrichAsync(tools, src)) Log($"Qualité : analyse complémentaire de {src.FileName} (entrelacement, HDR)."); }
+                catch (Exception ex) { Log("Analyse complémentaire impossible : " + ex.Message); }
+            }
+        }
         if (o.Mode == ExportMode.Lossless)
         {
             foreach (var c in project.AllClips.Where(c => project.TrackOf(c)?.Kind == TrackKind.Video))

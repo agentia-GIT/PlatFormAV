@@ -128,7 +128,7 @@ public static class SubtitleOcr
                 "-f", "lavfi", "-i", string.Create(CultureInfo.InvariantCulture, $"color=c=black:s={w}x{h}:r=10:d={Fmt.Sec(total + 1)}"),
                 "-i", src.Path,
                 "-filter_complex", string.Create(CultureInfo.InvariantCulture, $"[0:v][1:{st.Index}]overlay=shortest=1:format=auto,format=gray,mpdecimate=hi=1:lo=1:frac=0,showinfo,negate"),
-                "-an", "-sn", "-vsync", "vfr", "-pix_fmt", "gray", "-compression_level", "1", Path.Combine(work, "p%06d.png"),
+                "-an", "-sn", "-fps_mode", "vfr", "-pix_fmt", "gray", "-compression_level", "1", Path.Combine(work, "p%06d.png"),
             };
             // Le flux est désigné par son index absolu : « 1:<index> » n'existe pas, on utilise la sélection par type + rang.
             var rank = src.Streams.Where(s => s.Kind == TrackKind.Subtitle).ToList().FindIndex(s => s.Index == st.Index);
