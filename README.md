@@ -71,8 +71,6 @@ Tests du moteur (nécessitent FFmpeg dans le `PATH`) : `dotnet run --project tes
 | `docs/03-PUBLICATION.md` | Compiler, tester, publier une version |
 | `docs/04-DEPANNAGE.md` | Erreurs connues et solutions |
 | `docs/05-FFMPEG-NOUVEAUTES.md` | Veille FFmpeg et choix de qualité |
-| `prompts/PROMPT_PROJET_INSTRUCTIONS.md` | Instructions permanentes du projet |
-| `prompts/PROMPT_FINAL_PLATFORMAV.md` | Prompt de reprise du projet (à coller dans une nouvelle conversation) |
 | `CHANGELOG.md` | Historique des versions |
 
 ## Structure

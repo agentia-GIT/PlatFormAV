@@ -9,7 +9,7 @@ Format : version — date — changements. Les versions 1.0.1 à 1.0.6 (correcti
 - **Compatibilité FFmpeg 9.x** : l'OCR utilisait `-vsync`, supprimé dans FFmpeg 9 ; remplacé par `-fps_mode vfr` (l'OCR échouait avec « Unrecognized option 'vsync' » sur un FFmpeg 9.1).
 - Les projets enregistrés avant la 1.5.0 sont complétés automatiquement au premier export x265 (ordre des trames, HDR).
 - Tests : 3 nouveaux tests (désentrelacement, HDR10, soxr) ; la suite passe avec FFmpeg 6.1.1, 8.0.1 et 9.1. L'intégration continue exécute les tests avec les deux.
-- Documentation réorganisée : `docs/`, `prompts/`, `CHANGELOG.md`.
+- Documentation réorganisée : `docs/`, `CHANGELOG.md` (les prompts et instructions restent en local, hors Git).
 - Menu du chutier : « Créer le proxy » (le libellé indiquait encore 540p).
 
 ## 1.4.3 — 2026-12-16

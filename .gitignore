@@ -7,3 +7,6 @@ dist/
 codec/
 TestResults/
 *.old
+
+# Instructions et prompts : uniquement en local (jamais sur Git)
+prompts/
